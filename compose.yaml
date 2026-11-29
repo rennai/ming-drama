@@ -1,0 +1,38 @@
+# MingDrama 本地源码构建部署（开发/自编译验证）
+# 生产服务器拉取 ghcr.io 预构建镜像请使用 compose.prod.yaml
+# 用法：
+#   MINGDRAMA_BETTER_AUTH_SECRET=$(openssl rand -base64 32) \
+#   MINGDRAMA_ADMIN_PASSWORD=change-me \
+#   docker compose up -d --build
+services:
+  mingdrama:
+    build: .
+    image: mingdrama:local
+    container_name: mingdrama
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      # 必填：会话签名密钥（openssl rand -base64 32）
+      MINGDRAMA_BETTER_AUTH_SECRET: ${MINGDRAMA_BETTER_AUTH_SECRET:?请设置会话密钥}
+      # 首次启动初始化超级管理员
+      MINGDRAMA_ADMIN_USERNAME: ${MINGDRAMA_ADMIN_USERNAME:-admin}
+      MINGDRAMA_ADMIN_PASSWORD: ${MINGDRAMA_ADMIN_PASSWORD:?请设置超管密码}
+      MINGDRAMA_BASE_URL: ${MINGDRAMA_BASE_URL:-http://localhost:3000}
+      # 2G 小机内存上限
+      NODE_OPTIONS: --max-old-space-size=512
+      # 可选：外部签名服务入口；留空=自动探测 /app/sdk-signer/dist/service.mjs，写成 off 即停用
+      MINGDRAMA_SDK_SIGNER: ${MINGDRAMA_SDK_SIGNER:-}
+    volumes:
+      - mingdrama-data:/app/data
+      # 可选：如需挂载外部私有签名服务，取消下方注释并将宿主机目录替换为实际路径
+      # - /opt/mingdrama/sdk-signer:/app/sdk-signer:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  mingdrama-data:

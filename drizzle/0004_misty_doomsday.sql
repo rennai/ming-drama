@@ -1,0 +1,1 @@
+ALTER TABLE `download_history` ADD `source` text DEFAULT 'hongguo' NOT NULL;

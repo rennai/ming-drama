@@ -1,0 +1,69 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# local env files
+.env*.local
+.env
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+
+# cache
+.cache
+.eslintcache
+.turbo
+.swc
+
+# ai
+reference/app/
+design-demos/
+/.zcode/
+/.pi/
+/.scratch/
+
+# ming-drama 本地运行数据与测试产物
+/data/
+/.testrun/
+/test-results/
+/playwright-report/
+/__vis__/
+/.smoke-live/
+
+# 可选外部挂载或本地调试用的签名服务目录（独立私有仓库维护，不入本公开库）
+/sdk-signer/
+
+# 软解库 @libmedia/avplayer 原样摆放的那份（dev/build 时由 scripts/stage-soft-player.mjs 从依赖里拷过来；wasm 解码器是入库的）
+/public/software/avplayer/lib/

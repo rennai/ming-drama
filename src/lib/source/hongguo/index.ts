@@ -1,0 +1,428 @@
+import type { SourceAdapter } from "../adapter";
+import {
+  isPlayableVariant,
+  type CatalogResult,
+  type ChannelDef,
+  type DownloadItem,
+  type FilterOption,
+  type PlayLinkResult,
+  type PublicData,
+  type QualityVariant,
+  type SearchGroup,
+  type SeriesDetail,
+  type SeriesSummary,
+} from "../types";
+import * as catalogMod from "./catalog";
+import { searchWeb, HongguoSearchError } from "./search";
+import {
+  fetchPublicDetails,
+  fetchReleaseDate,
+  fetchSeriesDetail,
+  fetchPublicFallbackPlayUrl,
+  fetchWebEpisodeList,
+  fetchWebPlayUrl,
+} from "./series";
+import { attemptAppPlayUrl, attemptAppSearch } from "./app-line";
+import { SDK_BATCH, getSdkClient, type SdkVideo } from "./sdk-client";
+import { parseSdkModel, qualityLabel } from "./sdk-model";
+import { assertPublicHttpUrl } from "@/lib/media-guard";
+import { WEB_ORIGIN, TtlCache } from "./web-base";
+
+/**
+ * 找剧页红果一级频道与榜单声明（行为规格 docs/source-spec.md §1）：
+ *  - 真人 / 漫剧 / AI：走官网分类页 /category/{id}[/{genre}]，动态下发官网 selectorList 题材标签
+ *  - 榜单：走官网榜单页 /rank/{board}，含热播总榜、真实新剧榜、分频道热播、口碑榜、热搜榜
+ */
+export const HONGGUO_BOARDS: FilterOption[] = [
+  { id: "hot-drama", label: "热播总榜" },
+  { id: "new-drama", label: "新剧榜" },
+  { id: "hot-real-drama", label: "真人热播" },
+  { id: "hot-comic-drama", label: "漫剧热播" },
+  { id: "hot-ai-drama", label: "AI热播" },
+  { id: "prestige-drama", label: "口碑榜" },
+  { id: "hot-search-drama", label: "热搜榜" },
+];
+
+export const HONGGUO_CHANNELS: ChannelDef[] = [
+  { id: "real-drama", label: "真人", subLabel: "题材" },
+  { id: "comic-drama", label: "漫剧", subLabel: "题材" },
+  { id: "ai-drama", label: "AI", subLabel: "题材" },
+  { id: "rank", label: "榜单", subLabel: "榜单", subOptions: HONGGUO_BOARDS },
+];
+
+/** 批量取链熔断阈值：连续这么多集各线路都取不到后，其余集不再请求上游 */
+const APP_LINE_DOWN_BREAK = 3;
+
+const BYTEVC2_ONLY_REASON =
+  "此集仅提供 ByteVC2 编码流,浏览器无解码方案(与官方 Web 行为一致)。可尝试其他集或等待转码源。";
+
+/** App 接口认的分集编号：纯数字 */
+const APP_EPISODE_ID = /^\d{1,30}$/;
+
+/**
+ * 一部剧的分集编号（下标 i 对应第 i+1 集）。
+ * 官网播放页自 2026-11-27 起只列公开的前几集，编号还是混淆串（只能用在官网线路上）；
+ * 完整的编号表由签名库线路从 App 详情接口取（行为规格 §12.10）。
+ */
+interface EpisodeIds {
+  /** 官网播放页给的（混淆串或纯数字） */
+  web: string[];
+  /** 完整的纯数字编号表：签名库线路与旧 App 线路用 */
+  app: string[];
+  /** 没拿到完整编号表的原因；拿到了（或页面自己就给了完整表）时为 null */
+  appFailure: string | null;
+}
+
+/** 官网只公开前 N 集时，告诉用户其余集靠的是什么、缺的是什么 */
+const webOnlyReason = (listed: number, why: string): string =>
+  `官网只公开前 ${listed} 集，其余集要靠「官方签名库执行」线路（${why}）`;
+
+/**
+ * 红果来源适配器（真实实现）：
+ *  - 目录/榜单/题材/翻页：官网分类页 + 榜单页（规格 §1）
+ *  - 搜索：官网搜索；无结果时 App 搜索兜底 + 上新补搜（规格 §4）
+ *  - 分集/详情/公开数据/公开日期：官网播放页 + 详情页（规格 §5、§8）；完整分集编号表来自签名库线路
+ *  - 取链：官方签名库线路（规格 §12，独立进程，未安装时停用）→ 官网直链（§6.1）→ 官网公开兜底
+ *    → App 签名链（§6.2；该链路的签名是语义近似值，实际取不到时如实回退）
+ */
+
+class HongguoAdapter implements SourceAdapter {
+  id = "hongguo";
+  label = "红果";
+  site = WEB_ORIGIN;
+  available(): boolean {
+    return true;
+  }
+  channels(): ChannelDef[] {
+    return HONGGUO_CHANNELS;
+  }
+  categories(): string[] {
+    return [];
+  }
+  sorts(): ("hot" | "new")[] {
+    // 官网分类页与榜单页均不支持排序参数（实测 ?sort_type=2 返回 404）；最新剧由「榜单 › 新剧榜」承接
+    return [];
+  }
+  async catalog(opts: {
+    category: string;
+    genre?: string;
+    page: number;
+    sort: "hot" | "new";
+  }): Promise<CatalogResult> {
+    if (opts.category === "rank") {
+      const board = opts.genre && catalogMod.BOARDS.includes(opts.genre as (typeof catalogMod.BOARDS)[number])
+        ? opts.genre
+        : "hot-drama";
+      const r = await catalogMod.catalog({ category: board, page: opts.page });
+      return { items: r.items, page: opts.page, hasMore: r.hasMore, source: this.id };
+    }
+    const r = await catalogMod.catalog({
+      category: opts.category,
+      page: opts.page,
+      genre: opts.genre || undefined,
+    });
+    const genres: FilterOption[] | undefined = r.genres?.length
+      ? [{ id: "", label: "全部" }, ...r.genres.map((g) => ({ id: g.slug, label: g.label }))]
+      : undefined;
+    return {
+      items: r.items,
+      page: opts.page,
+      hasMore: r.hasMore,
+      source: this.id,
+      ...(genres ? { genres } : {}),
+    };
+  }
+  async search(q: string): Promise<SearchGroup> {
+    try {
+      const items = await searchWeb(q);
+      if (items.length) return { source: this.id, sourceLabel: this.label, items, hasMore: false };
+      const extra = await attemptAppSearch(q).catch(() => [] as SeriesSummary[]);
+      return {
+        source: this.id,
+        sourceLabel: this.label,
+        items: extra,
+        hasMore: false,
+        failed: extra.length === 0,
+      };
+    } catch (e) {
+      void (e instanceof HongguoSearchError);
+      return { source: this.id, sourceLabel: this.label, items: [], hasMore: false, failed: true };
+    }
+  }
+  async detail(id: string): Promise<SeriesDetail> {
+    const detail = await fetchSeriesDetail(id);
+    // 官网页面只列了公开的前几集时（2026-11-27 起），其余已更新的集能不能播取决于签名库线路：
+    // 线路可用就不标锁定，点播时再向它要这一集的编号（这里不等它，详情接口还有不看分集的调用方）；
+    // 线路不可用时这些集确实播不了，原因要说明白，不能笼统地说成「未更新」
+    const { vids } = await fetchWebEpisodeList(id);
+    if (!vids.length || vids.every((vid) => APP_EPISODE_ID.test(vid))) return detail;
+    const updated = detail.summary.updatedEps;
+    let changed = false;
+    const episodes = detail.episodes.map((episode) => {
+      if (!episode.locked || episode.ep <= vids.length || episode.ep > updated) return episode;
+      changed = true;
+      return getSdkClient()
+        ? { ...episode, locked: false }
+        : { ...episode, lockedReason: webOnlyReason(vids.length, "未安装") };
+    });
+    return changed ? { ...detail, episodes } : detail;
+  }
+  /**
+   * 详情页打开时顺手把完整编号表备好（不等待）：签名服务闲置后要冷启动，
+   * 等用户点播时再取就得干等几秒；页面给了完整编号表时这里什么都不做。
+   */
+  prefetchPlay(id: string): void {
+    void this.episodeIdsOf(id).catch(() => {});
+  }
+  async publicData(id: string): Promise<PublicData> {
+    return fetchPublicDetails(id);
+  }
+  async playLink(id: string, ep: number, quality: string): Promise<PlayLinkResult> {
+    return (await this.resolveLink(id, ep, quality)).link;
+  }
+
+  /**
+   * 取链：官方签名库线路 → 官网直链 → 官网公开兜底 → App 签名链（顺序见 decisions #47）。
+   * appLineDown=true 表示全部线路都没拿到——线路级故障而不是某一集的问题，批量取链据此熔断。
+   * skipSdk=true 时签名库线路只读缓存、不发新请求（批量下载已经按批要过模型）。
+   * 官网线路用页面给的编号（可能是混淆串），App 线路用纯数字编号。
+   */
+  private async resolveLink(
+    id: string,
+    ep: number,
+    quality: string,
+    skipSdk = false,
+  ): Promise<{ link: PlayLinkResult; appLineDown: boolean }> {
+    const fine = (link: PlayLinkResult) => ({ link, appLineDown: false });
+    const down = (link: PlayLinkResult) => ({ link, appLineDown: true });
+    const ids = await this.episodeIdsOf(id);
+    const appVid = ids.app[ep - 1];
+    const webVid = ids.web[ep - 1];
+    if (!appVid && !webVid) {
+      // 页面只列了公开的前几集、完整的编号表又没拿到：这一集不是没更新，是线路不可用
+      const withheld = ids.appFailure !== null && ep > ids.web.length;
+      return fine({
+        url: "",
+        quality,
+        codec: "",
+        variants: [],
+        unplayable: true,
+        unplayableReason: withheld ? webOnlyReason(ids.web.length, ids.appFailure ?? "未安装") : "未找到该集（可能未更新或已下架）",
+      });
+    }
+    // 线路 0：官方签名库线路（多档画质；独立进程，未安装时停用）
+    this.bytevc2Only = false;
+    this.sdkFailure = null;
+    const sdk = appVid ? await this.sdkVariants(appVid, skipSdk) : null;
+    if (sdk) {
+      return fine({ url: sdk[0]!.url, quality: sdk[0]!.quality, codec: sdk[0]!.codec, variants: sdk });
+    }
+    // 线路 1：官网直链（单档公开流）。页面标了「受保护播放」时这条地址只是 10 秒试看（2026-11-27 实测），不作整集使用
+    const web = webVid ? await fetchWebPlayUrl(id, webVid).catch(() => null) : null;
+    if (web?.url && !web.protectedPlayback) {
+      const guard = await assertPublicHttpUrl(web.url);
+      if (guard.ok) {
+        return fine({
+          url: web.url,
+          quality: "360P",
+          codec: "h264",
+          variants: [
+            { quality: "360P", codec: "h264", width: 640, height: 360, encrypted: false, url: web.url },
+          ],
+          fallbackUsed: quality !== "auto" && quality !== "360P",
+        });
+      }
+    }
+    const webNote = !webVid ? "-" : web?.protectedPlayback ? "只有试看流" : (web?.reason ?? "请求失败");
+    // 线路 2：官网公开兜底（§6.1-兜底；整集 360p，页面给了编号的集才能问）
+    const fb = webVid ? await fetchPublicFallbackPlayUrl(webVid).catch(() => null) : null;
+    if (fb?.url) {
+      const guard = await assertPublicHttpUrl(fb.url);
+      if (guard.ok) {
+        return fine({
+          url: fb.url,
+          quality: "360P",
+          codec: "h264",
+          variants: [
+            { quality: "360P", codec: "h264", width: 360, height: 640, encrypted: false, url: fb.url },
+          ],
+          fallbackUsed: quality !== "auto" && quality !== "360P",
+        });
+      }
+    }
+    // 上游语义：public_fallback_unavailable = 官网公开片源不提供本集（网页源可播前缀之外的集）。
+    // 这只是本线路的失败原因，不终止回退链——继续 App 签名链（上游 fetchPlayUrlFresh：
+    // 每条线路失败进 sources 记录后继续下一条，全部失败才判不可播）。
+    // 线路 3：App 签名链（多档画质；preload→video_tab→player 多路由，不可重构成员按规格尝试）
+    const app = await attemptAppPlayUrl(appVid ?? webVid!).catch(() => null);
+    if (app?.ok && app.variants.length) {
+      const variants = app.variants
+        .filter((v) => !v.encrypted && !/bytevc2/i.test(v.codec))
+        .map((v) => ({
+          quality: qualityLabel(v.quality, 0, v.height),
+          codec: (/(h264|avc)/i.test(v.codec) ? "h264" : "hevc") as "h264" | "hevc",
+          width: v.width,
+          height: v.height,
+          encrypted: false,
+          url: v.url,
+        }));
+      if (variants.length === 0) {
+        return fine({
+          url: "",
+          quality,
+          codec: "bytevc2",
+          variants: [],
+          unplayable: true,
+          unplayableReason: BYTEVC2_ONLY_REASON,
+        });
+      }
+      return fine({ url: variants[0]!.url, quality, codec: variants[0]!.codec, variants });
+    }
+    // 全部线路都没拿到
+    return down({
+      url: "",
+      quality,
+      codec: this.bytevc2Only ? "bytevc2" : "",
+      variants: [],
+      unplayable: true,
+      unplayableReason: this.bytevc2Only
+        ? BYTEVC2_ONLY_REASON
+        : `各取源线路都未取得本集片源（签名库:${
+            appVid ? (this.sdkFailure ?? "未启用") : "没有分集编号"
+          } 官网:${webNote} 兜底:${fb?.reason ?? "-"} App:${app?.error ?? "-"}）。本集暂时无法播放，可在官方 App 观看。`,
+    });
+  }
+
+  /** 签名库线路最近一次失败的原因（最终失败提示里带出） */
+  private sdkFailure: string | null = null;
+  /** 签名库线路给了模型，但只有 ByteVC2 档 */
+  private bytevc2Only = false;
+
+  private episodeIdsCache = new TtlCache<EpisodeIds>(60_000, 64);
+
+  /**
+   * 一部剧的分集编号（行为规格 §5、§12.10）。
+   * 页面给的编号全是纯数字时它就是完整表（旧形状），两条线路直接用；
+   * 出现混淆串说明页面只列了公开的前几集，完整的编号表向签名库线路要，要不到时记下原因。
+   */
+  private episodeIdsOf(id: string): Promise<EpisodeIds> {
+    return this.episodeIdsCache.get(id, async () => {
+      const { vids: web } = await fetchWebEpisodeList(id);
+      if (web.every((vid) => APP_EPISODE_ID.test(vid))) return { web, app: web, appFailure: null };
+      const sdk = getSdkClient();
+      if (!sdk) return { web, app: [], appFailure: "未安装" };
+      try {
+        return { web, app: await sdk.episodeVids(id), appFailure: null };
+      } catch (error) {
+        return { web, app: [], appFailure: sdk.describe(error) };
+      }
+    });
+  }
+
+  /**
+   * 官方签名库线路（规格 §12.10）：返回浏览器可用的档位（已过公网校验）。
+   * 线路停用、熔断中、没取到或没有可用档位时返回 null，由后续线路接手。
+   */
+  private async sdkVariants(vid: string, cacheOnly: boolean): Promise<QualityVariant[] | null> {
+    const sdk = getSdkClient();
+    if (!sdk) {
+      this.sdkFailure = null; // 线路未启用（不是沿用上一次的失败原因）
+      return null;
+    }
+    let hit: SdkVideo | undefined;
+    if (cacheOnly) hit = sdk.cached(vid);
+    else {
+      try {
+        hit = (await sdk.resolveMany([vid])).videos.get(vid);
+      } catch (e) {
+        this.sdkFailure = sdk.describe(e);
+        return null;
+      }
+    }
+    if (!hit) {
+      this.sdkFailure = cacheOnly ? "本批未取到模型" : "未返回该集的播放模型";
+      return null;
+    }
+    const playable: QualityVariant[] = [];
+    for (const variant of parseSdkModel(hit.model, hit.contentKeys)) {
+      if (!isPlayableVariant(variant)) continue;
+      if (!(await assertPublicHttpUrl(variant.url)).ok) continue;
+      playable.push(variant);
+    }
+    if (playable.length) return playable;
+    this.sdkFailure = "没有浏览器可用的档位";
+    // 只有 ByteVC2 档时记下来：后面的线路也拿不到的话，用它作为失败原因
+    this.bytevc2Only = parseSdkModel(hit.model, hit.contentKeys).some((variant) => variant.codec === "bytevc2");
+    return null;
+  }
+
+  async downloadLinks(id: string, eps: number[], quality: string, fileNames: string[]): Promise<DownloadItem[]> {
+    const out: DownloadItem[] = [];
+    // 先按批向签名库线路要模型（一批 8 个共用一次证明值，结果进客户端缓存）；
+    // 之后逐集取链时命中的直接用，没命中的只走官网线路，不再逐集打扰签名服务。
+    const batched = new Set<number>();
+    const sdk = getSdkClient();
+    if (sdk) {
+      const ids = await this.episodeIdsOf(id).catch(() => null);
+      const pairs: Array<[number, string]> = [];
+      for (const ep of eps) {
+        const vid = ids?.app[ep - 1];
+        if (vid) pairs.push([ep, vid]);
+      }
+      for (let at = 0; at < pairs.length; at += SDK_BATCH) {
+        const batch = pairs.slice(at, at + SDK_BATCH);
+        for (const [ep] of batch) batched.add(ep);
+        try {
+          await sdk.resolveMany(batch.map(([, vid]) => vid));
+        } catch (e) {
+          this.sdkFailure = sdk.describe(e);
+          break; // 线路整体不可用：剩下的集直接走官网线路
+        }
+      }
+    }
+    // 连续多集各线路都取不到时，同一批次内继续逐集请求只会得到同样结果，
+    // 还会对上游打出必然失败的请求。达到阈值后其余集不再请求，由用户稍后重试。
+    let downStreak = 0;
+    for (let i = 0; i < eps.length; i++) {
+      const ep = eps[i]!;
+      const fileName = fileNames[i] ?? `第${ep}集.mp4`;
+      if (downStreak >= APP_LINE_DOWN_BREAK) {
+        out.push({
+          ep,
+          url: "",
+          fileName,
+          ok: false,
+          reason: `前 ${APP_LINE_DOWN_BREAK} 集各取源线路均未取得片源，本集未再请求上游，可稍后重试。`,
+        });
+        continue;
+      }
+      const { link, appLineDown } = await this.resolveLink(id, ep, quality, batched.has(ep));
+      downStreak = appLineDown ? downStreak + 1 : 0;
+      // 加密档把密钥一起交给浏览器，由浏览器解密后再保存（行为规格 §13.5）
+      const chosen = link.unplayable ? undefined : link.variants.find((v) => v.url === link.url);
+      out.push({
+        ep,
+        url: link.unplayable ? "" : link.url,
+        fileName,
+        ok: !link.unplayable,
+        reason: link.unplayable ? link.unplayableReason : undefined,
+        ...(chosen?.encrypted ? { encrypted: true } : {}),
+        ...(chosen?.key ? { key: chosen.key } : {}),
+        ...(chosen?.backupUrl ? { backupUrl: chosen.backupUrl } : {}),
+      });
+    }
+    return out;
+  }
+  async sequel(id: string): Promise<SeriesSummary[]> {
+    const detail = await this.detail(id).catch(() => null);
+    const stem = (detail?.summary.title ?? "").replace(/[第季].*$/, "").trim();
+    if (stem.length < 2) return [];
+    const found = await searchWeb(stem).catch(() => [] as SeriesSummary[]);
+    return found.filter((s) => s.id !== id).slice(0, 6);
+  }
+  async releaseDates(id: string): Promise<string | null> {
+    return fetchReleaseDate(id);
+  }
+}
+
+export const adapter: SourceAdapter = new HongguoAdapter();

@@ -1,0 +1,147 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  gate:
+    name: Quality & Security Gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Verify tag matches package.json version
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Git Tag ($GITHUB_REF_NAME) 与 package.json version ($PKG_VER) 不一致，终止发布。"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify self-hosted WASM decoders
+        run: pnpm verify:soft-decoder
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Production dependency audit
+        run: pnpm audit --prod --audit-level=high
+
+  publish:
+    name: Build, Scan & Publish to GHCR (linux/amd64)
+    needs: gate
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - name: Build image locally for vulnerability scan
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: mingdrama:scan
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan image with Trivy (HIGH & CRITICAL, fixable)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: mingdrama:scan
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+
+      - name: Push image to GHCR
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+
+      - name: Prepare GitHub Release notes
+        id: notes
+        shell: bash
+        run: |
+          IMAGE_LOWER="$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          VER="${GITHUB_REF_NAME#v}"
+          DIGEST="${{ steps.push.outputs.digest }}"
+          {
+            if node scripts/extract-changelog.mjs "$GITHUB_REF_NAME" > /tmp/changelog-body.md; then
+              cat /tmp/changelog-body.md
+              echo ""
+              echo "auto_notes=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "auto_notes=true" >> "$GITHUB_OUTPUT"
+            fi
+            cat <<EOF
+          ---
+
+          ### 容器镜像（\`linux/amd64\`）
+
+          - 标签拉取：\`docker pull ${IMAGE_LOWER}:${VER}\`
+          - 不可变 Digest：\`${IMAGE_LOWER}@${DIGEST}\`
+
+          \`\`\`bash
+          MINGDRAMA_TAG=${VER} docker compose -f compose.prod.yaml pull
+          MINGDRAMA_TAG=${VER} docker compose -f compose.prod.yaml up -d
+          \`\`\`
+          EOF
+          } > /tmp/release-notes.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: /tmp/release-notes.md
+          generate_release_notes: ${{ steps.notes.outputs.auto_notes == 'true' }}

@@ -1,0 +1,149 @@
+/* ============================================================
+   MingDrama 共享设计令牌层（跨主题复用，新增主题无需重复定义）
+   - 基础排版与圆角尺度（主题可按需覆盖）
+   - 基于 color-mix() 的自动派生语义色
+   - 恒定媒体浮层（--media-*）：压在视频/剧照上，亮暗模式均保持暗底亮字可读
+   ============================================================ */
+
+:root {
+  /* 基础排版与圆角（主题可覆写） */
+  --font-sans: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, monospace;
+
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-card: 10px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 99px;
+
+  /* 强调色自动派生 */
+  --accent-tint: color-mix(in srgb, var(--accent) 8%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 40%, transparent);
+  --accent-strong: color-mix(in srgb, var(--accent) 88%, transparent);
+  --accent-hud: color-mix(in srgb, var(--accent) 92%, transparent);
+
+  /* 语义状态自动派生 */
+  --status-hot-soft: color-mix(in srgb, var(--status-hot) 15%, transparent);
+  --status-hot-border: color-mix(in srgb, var(--status-hot) 35%, transparent);
+  --status-hot-border-strong: color-mix(in srgb, var(--status-hot) 45%, transparent);
+  --status-hot-border-media: color-mix(in srgb, var(--status-hot) 60%, transparent);
+  --status-warn-soft: color-mix(in srgb, var(--status-warn) 8%, transparent);
+  --status-warn-border: color-mix(in srgb, var(--status-warn) 30%, transparent);
+  --status-danger-soft: color-mix(in srgb, var(--status-danger) 14%, transparent);
+  --status-danger-border: color-mix(in srgb, var(--status-danger) 38%, transparent);
+
+  /* 移动端详情海报向当前页面底色平滑过渡 */
+  --mhero-fade: linear-gradient(
+      0deg,
+      var(--bg-canvas) 0%,
+      color-mix(in srgb, var(--bg-canvas) 96%, transparent) 24%,
+      color-mix(in srgb, var(--bg-canvas) 86%, transparent) 38%,
+      color-mix(in srgb, var(--bg-canvas) 34%, transparent) 58%,
+      transparent 78%
+    ),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.45), transparent 26%);
+
+  /* 恒定媒体浮层（On-Media / Cinema Overlay，跨亮暗不变） */
+  --media-bg: #000000;
+  --media-text: #ffffff;
+  --media-text-soft: #eeece6;
+  --media-text-secondary: #d5d3cc;
+  --media-text-muted: #b9b7b0;
+  --media-text-subtle: #8f8d85;
+  --media-text-dim: rgba(255, 255, 255, 0.72);
+  --media-text-time: rgba(255, 255, 255, 0.88);
+  --media-text-edge: rgba(255, 255, 255, 0.9);
+
+  --media-surface-play: rgba(10, 10, 14, 0.62);
+  --media-surface-edge: rgba(10, 10, 14, 0.74);
+  --media-surface-hud: rgba(10, 10, 14, 0.78);
+  --media-surface-busy: rgba(10, 10, 14, 0.82);
+  --media-surface-tip: rgba(10, 10, 14, 0.88);
+  --media-surface-fail: rgba(5, 5, 7, 0.86);
+
+  --media-btn-bg: rgba(0, 0, 0, 0.45);
+  --media-btn-bg-dark: rgba(0, 0, 0, 0.42);
+  --media-rail-bg: rgba(0, 0, 0, 0.44);
+  --media-vbtn-bg: rgba(255, 255, 255, 0.12);
+  --media-vbtn-hover: rgba(255, 255, 255, 0.22);
+
+  --media-border-soft: rgba(255, 255, 255, 0.14);
+  --media-border-edge: rgba(255, 255, 255, 0.16);
+  --media-border: rgba(255, 255, 255, 0.2);
+  --media-border-rail: rgba(255, 255, 255, 0.28);
+  --media-border-strong: rgba(255, 255, 255, 0.65);
+
+  --media-track-minibar: rgba(255, 255, 255, 0.16);
+  --media-track-prog: rgba(255, 255, 255, 0.22);
+  --media-track-seek: rgba(255, 255, 255, 0.24);
+  --media-track-buf: rgba(255, 255, 255, 0.32);
+  --media-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+
+  --media-badge-bg: rgba(0, 0, 0, 0.45);
+  --media-badge-text: #f5f4f0;
+  --media-badge-fin-bg: rgba(0, 0, 0, 0.6);
+  --media-badge-fin-text: #d8d6cf;
+  --media-badge-thumb-bg: rgba(0, 0, 0, 0.65);
+
+  --media-scrim-card: linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.68) 0%,
+    rgba(0, 0, 0, 0.22) 55%,
+    transparent 100%
+  );
+  --media-scrim-top: linear-gradient(
+    180deg,
+    rgba(4, 4, 7, 0.78),
+    rgba(4, 4, 7, 0.35) 58%,
+    transparent
+  );
+  --media-scrim-svtop: linear-gradient(
+    180deg,
+    rgba(4, 4, 7, 0.78),
+    rgba(4, 4, 7, 0.3) 62%,
+    transparent
+  );
+  --media-scrim-foot: linear-gradient(
+    0deg,
+    rgba(4, 4, 7, 0.84),
+    rgba(4, 4, 7, 0.38) 58%,
+    transparent
+  );
+  --media-scrim-peek: linear-gradient(
+    0deg,
+    rgba(4, 4, 7, 0.84),
+    rgba(4, 4, 7, 0.36) 60%,
+    transparent
+  );
+  --media-scrim-svbar: linear-gradient(
+    0deg,
+    rgba(4, 4, 7, 0.86),
+    rgba(4, 4, 7, 0.42) 64%,
+    transparent
+  );
+  --media-scrim-hero: linear-gradient(
+      90deg,
+      rgba(8, 8, 11, 0.94) 8%,
+      rgba(8, 8, 11, 0.55) 46%,
+      rgba(8, 8, 11, 0.1) 80%
+    ),
+    linear-gradient(0deg, var(--bg-canvas) 2%, transparent 42%);
+
+  /* 首页 Hero 头图控件（恒定压暗底，亮暗主题一致） */
+  --hero-play-bg: #ffffff;
+  --hero-play-fg: #0a0a0d;
+  --hero-ghost-border: #3a3a42;
+  --hero-tag-bg: rgba(255, 77, 77, 0.15);
+  --hero-tag-text: #ff8a8a;
+  --hero-tag-border: rgba(255, 77, 77, 0.35);
+
+  /* 全局遮罩与 Toast */
+  --backdrop-sheet: rgba(0, 0, 0, 0.55);
+  --backdrop-modal: rgba(0, 0, 0, 0.6);
+  --toast-bg: rgba(0, 0, 0, 0.88);
+  --toast-text: #ffffff;
+  --toast-border: rgba(255, 255, 255, 0.14);
+}

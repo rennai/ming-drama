@@ -1,0 +1,18 @@
+{
+  "project": "zhaohappy/libmedia",
+  "version": "1.3.1",
+  "license": "LGPL-3.0-or-later",
+  "source": "https://cdn.jsdelivr.net/gh/zhaohappy/libmedia@1.3.1/dist",
+  "target": "public/software/avplayer",
+  "note": "软解库 @libmedia/avplayer 的 wasm 解码器（npm 包里只有 JS，不带这些文件）。版本必须与 package.json 里的 @libmedia/avplayer 一致。原样分发，未做任何修改。",
+  "files": [
+    { "path": "decode/hevc-simd.wasm", "bytes": 1187929, "sha256": "63576fc0752535da9f7f1374e89ab12c22a0cd4425639f0f8162e589af7faf27" },
+    { "path": "decode/hevc.wasm", "bytes": 881464, "sha256": "76b2093b50690444e0ab43bfa9cd4d88d1abf93ac9875ac187304709b0406fa0" },
+    { "path": "decode/aac-simd.wasm", "bytes": 725214, "sha256": "d261e0f99e83e403e62f88be4368e352eafb25ddc690a0aa10e9130637339b2d" },
+    { "path": "decode/aac.wasm", "bytes": 694438, "sha256": "9cbef85899775c7431dfffbd704d30fa185089f1f4280e2ea90be07e40b635c8" },
+    { "path": "resample/resample-simd.wasm", "bytes": 263311, "sha256": "e4db620d0878198bcb6b8fb16035a259208b739ace8c54a6507057b4f4c5c9dd" },
+    { "path": "resample/resample.wasm", "bytes": 252290, "sha256": "7709e04280d6f9487872cbcfbffa747032aaa5e45a72849a1aaceb05259b347d" },
+    { "path": "stretchpitch/stretchpitch-simd.wasm", "bytes": 45775, "sha256": "62d52214210a2e7f748cab6e18bbc1d854e76a5bc88df30449109dd6b83c9f91" },
+    { "path": "stretchpitch/stretchpitch.wasm", "bytes": 45783, "sha256": "9397d474f85fbf3d0bc6b5b78bb500d0329a7a2c4ce212c8531cd56514434a7a" }
+  ]
+}

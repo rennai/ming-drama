@@ -1,0 +1,47 @@
+import { isPlayableVariant, type QualityVariant } from "./source/types";
+
+/**
+ * 清晰度选择策略（design.md §5.6）：
+ *  - auto：1080P → 720P → 其余档位逐档回退
+ *  - 1080P / 720P：锁定该档位，缺档时逐档回退
+ *  - h264（老电脑）：只用 H.264 档
+ * 「浏览器可用」= 不是 ByteVC2，且要么明文、要么带内容密钥（带密钥的由浏览器解密后播放，行为规格 §13）。
+ * ByteVC2 档无浏览器方案，仅当与可用档位并列出现在 variants 里供提示用。
+ */
+export type QualityMode = "auto" | "1080P" | "720P" | "h264";
+
+const ORDER: QualityVariant["quality"][] = ["1080P", "720P", "540P", "480P", "360P"];
+
+export interface SelectionResult {
+  variant: QualityVariant | null;
+  /** 是否发生回退（auto 找不到首选档等） */
+  degraded: boolean;
+}
+
+export function selectVariant(
+  variants: QualityVariant[],
+  mode: string,
+): SelectionResult {
+  const playable = variants.filter(isPlayableVariant);
+  const h264 = playable.filter((v) => v.codec === "h264");
+  const prefer = mode === "h264" ? h264 : playable;
+  if (mode === "h264") {
+    // 老电脑模式：H.264 档从高到低
+    for (const q of ORDER) {
+      const hit = h264.find((v) => v.quality === q);
+      if (hit) return { variant: hit, degraded: false };
+    }
+    return { variant: h264[0] ?? null, degraded: h264.length > 0 };
+  }
+  if (mode === "1080P" || mode === "720P") {
+    const exact = prefer.find((v) => v.quality === mode);
+    if (exact) return { variant: exact, degraded: false };
+  }
+  // auto 与缺档回退：从高到低逐档
+  for (const q of ORDER) {
+    const hit = prefer.find((v) => v.quality === q);
+    if (hit) return { variant: hit, degraded: mode !== "auto" };
+  }
+  const any = playable[0];
+  return { variant: any ?? null, degraded: true };
+}

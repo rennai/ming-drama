@@ -1,0 +1,119 @@
+/* ============================================================
+   MingDrama 默认主题：amber（炭黑幕布 / 暖纸白 + 暖琥珀）
+   每个主题必须同时定义 dark 与 light 两套基础 Token。
+   后续新增主题只需在 src/styles/themes/ 下新增同结构文件并引入。
+   ============================================================ */
+
+:root,
+:root[data-theme="amber"],
+:root[data-theme="amber"][data-mode="dark"] {
+  color-scheme: dark;
+
+  /* 表面 Surface */
+  --bg-canvas: #0a0a0d;
+  --bg-viewport: #0b0b0f;
+  --bg-sidebar: #0d0d11;
+  --bg-surface: #141419;
+  --bg-surface-elevated: #1b1b22;
+  --bg-inset: #17171c;
+  --bg-drawer: #101016;
+  --bg-tabbar: rgba(11, 11, 15, 0.94);
+  --bg-poster-frame: #060a08;
+  --bg-poster-placeholder: #111111;
+  --bg-hero-backdrop: #000000;
+  --mhero-img-opacity: 0.92;
+
+  /* 文字 Text */
+  --text-primary: #eeece6;
+  --text-secondary: #d5d3cc;
+  --text-muted: #8f8d85;
+  --text-placeholder: #6d6b65;
+  --text-section-label: #5c5a55;
+
+  /* 边框与中性控件 */
+  --border-subtle: #232329;
+  --surface-hover: rgba(255, 255, 255, 0.05);
+  --control-track: rgba(255, 255, 255, 0.2);
+  --switch-track: #3a3a42;
+  --switch-thumb: #ffffff;
+  --sub-back-bg: rgba(0, 0, 0, 0.45);
+  --sub-back-border: transparent;
+  --sub-back-color: var(--text-primary);
+
+  /* 品牌强调 Accent */
+  --accent: #f0a93c;
+  --accent-text: #f0a93c;
+  --accent-contrast: #1a120a;
+  --accent-gradient-end: #c97a2c;
+  --brand-mark: #f0a93c;
+
+  /* 语义状态 Status */
+  --status-hot: #ff4d4d;
+  --status-hot-text: #ff8a8a;
+  --status-contrast: #ffffff;
+  --status-ok: #4ade80;
+  --status-free: #2ea44f;
+  --status-warn: #f59e0b;
+  --status-warn-text: #f59e0b;
+  --status-danger: #f87171;
+
+  /* 投影 Shadow */
+  --shadow-drawer: 0 -10px 40px rgba(0, 0, 0, 0.5);
+  --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.45);
+}
+
+:root[data-theme="amber"][data-mode="light"] {
+  color-scheme: light;
+
+  /* 表面 Surface */
+  --bg-canvas: #f5f4f0;
+  --bg-viewport: #f5f4f0;
+  --bg-sidebar: #eeece4;
+  --bg-surface: #ffffff;
+  --bg-surface-elevated: #ecebe6;
+  --bg-inset: #e8e6df;
+  --bg-drawer: #f1efe8;
+  --bg-tabbar: rgba(252, 251, 248, 0.94);
+  --bg-poster-frame: #ffffff;
+  --bg-poster-placeholder: #e6e4dc;
+  --bg-hero-backdrop: #f5f4f0;
+  --mhero-img-opacity: 1;
+
+  /* 文字 Text */
+  --text-primary: #232220;
+  --text-secondary: #454340;
+  --text-muted: #7a776f;
+  --text-placeholder: #8a877f;
+  --text-section-label: #8c8980;
+
+  /* 边框与中性控件 */
+  --border-subtle: #ddd9d0;
+  --surface-hover: rgba(0, 0, 0, 0.05);
+  --control-track: rgba(0, 0, 0, 0.12);
+  --switch-track: #d3d0c7;
+  --switch-thumb: #ffffff;
+  --sub-back-bg: rgba(0, 0, 0, 0.05);
+  --sub-back-border: #ddd9d0;
+  --sub-back-color: var(--text-secondary);
+
+  /* 品牌强调 Accent */
+  --accent: #f0a93c;
+  --accent-text: #b86e0a;
+  --accent-contrast: #1a120a;
+  --accent-gradient-end: #c97a2c;
+  --brand-mark: #1a120a;
+
+  /* 语义状态 Status */
+  --status-hot: #e23c3c;
+  --status-hot-text: #c73a3a;
+  --status-contrast: #ffffff;
+  --status-ok: #15803d;
+  --status-free: #16a34a;
+  --status-warn: #f59e0b;
+  --status-warn-text: #b86e0a;
+  --status-danger: #dc2626;
+
+  /* 投影 Shadow */
+  --shadow-drawer: 0 -8px 28px rgba(0, 0, 0, 0.14);
+  --shadow-modal: 0 16px 48px rgba(0, 0, 0, 0.16);
+}

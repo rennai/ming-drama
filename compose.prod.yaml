@@ -1,0 +1,38 @@
+# MingDrama 生产部署配置（直接拉取 GitHub Container Registry 预构建镜像，linux/amd64）
+# 用法：
+#   1. 准备 .env（参考 .env.example，并设 MINGDRAMA_BASE_URL=https://你的域名）
+#   2. 拉取并启动：
+#        docker compose -f compose.prod.yaml pull
+#        docker compose -f compose.prod.yaml up -d
+#   3. 建议前置 HTTPS 反向代理（见 deploy/Caddyfile.example），避免 HTTP 非安全上下文
+services:
+  mingdrama:
+    image: ghcr.io/rennai/ming-drama:${MINGDRAMA_TAG:-latest}
+    container_name: mingdrama
+    restart: unless-stopped
+    ports:
+      # 仅绑定本机回环，由同机 Caddy/Nginx 反代终结 HTTPS；如需直连可改为 "3000:3000"
+      - "127.0.0.1:3000:3000"
+    environment:
+      MINGDRAMA_BETTER_AUTH_SECRET: ${MINGDRAMA_BETTER_AUTH_SECRET:?请设置会话密钥}
+      MINGDRAMA_ADMIN_USERNAME: ${MINGDRAMA_ADMIN_USERNAME:-admin}
+      MINGDRAMA_ADMIN_PASSWORD: ${MINGDRAMA_ADMIN_PASSWORD:?请设置超管密码}
+      MINGDRAMA_BASE_URL: ${MINGDRAMA_BASE_URL:?请设置对外 HTTPS 地址}
+      NODE_OPTIONS: --max-old-space-size=512
+      # 可选：启用 SQLite WAL 模式（备份时注意同步 -wal/-shm 或先 CHECKPOINT）
+      MINGDRAMA_SQLITE_WAL: ${MINGDRAMA_SQLITE_WAL:-}
+      # 可选：外部签名服务入口；留空=自动探测 /app/sdk-signer/dist/service.mjs，写成 off 即停用
+      MINGDRAMA_SDK_SIGNER: ${MINGDRAMA_SDK_SIGNER:-}
+    volumes:
+      - mingdrama-data:/app/data
+      # 可选：挂载独立维护的外部签名服务（只读）
+      # - /opt/mingdrama/sdk-signer:/app/sdk-signer:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  mingdrama-data:

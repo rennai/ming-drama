@@ -1,0 +1,1 @@
+ALTER TABLE `download_history` ADD `cover` text DEFAULT '' NOT NULL;

@@ -1,0 +1,307 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * 播放页沉浸布局与交互回归（decisions #60 / #61）：
+ *  - 宽屏全高影院：无左侧导航、无连播/预热开关、无右侧悬浮上下集、无弹出选择框；
+ *    工具条以 icon 为主，上一集/下一集 icon 置于倍速前，倍速与清晰度点击循环切换文字
+ *  - 选集分段突破原 60 集截断（剧 2 共 85 集：1-50 / 51-85）
+ *  - 1024px 中等宽屏下单击正常播停
+ *  - 窄屏全屏无偏移、无下一集按钮、向上滑动切下一集、双击正中央稳定暂停不闪烁
+ */
+
+const BASE = process.env.MINGDRAMA_BASE_URL ?? "http://127.0.0.1:3111";
+
+async function login(page: Page) {
+  await page.goto(`${BASE}/login`);
+  await page.fill(".lcard input >> nth=0", "aming");
+  await page.fill(".lcard input[type=password]", "ming-drama-admin");
+  await page.click(".btnin");
+  await page.waitForURL(`${BASE}/`, { timeout: 15000 });
+}
+
+test.describe("播放页交互与布局", () => {
+  test.beforeEach(async ({ page }) => {
+    await login(page);
+  });
+
+  test("宽屏沉浸影院：无开关与悬浮切集、工具条纯 icon + 循环切换倍速/清晰度、可折叠侧栏", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === "mobile", "宽屏专属用例");
+
+    await page.goto(`${BASE}/play/2/62`);
+    await page.waitForSelector(".playpage");
+    await expect(page.locator(".side")).toHaveCount(0);
+    await expect(page.locator(".svnav")).toHaveCount(0);
+    await expect(page.locator(".spill")).toHaveCount(0);
+    await expect(page.locator(".bigp")).toBeVisible();
+
+    const stageBox = (await page.locator(".stage").boundingBox())!;
+    expect(stageBox.height).toBeGreaterThan(600);
+
+    // 选集支持 50 集分段，超过 60 集可选且默认定位 51-85 段
+    await expect(page.locator(".eranges .erng")).toHaveText(["1-50", "51-85"]);
+    await expect(page.locator(".eranges .erng.on")).toHaveText("51-85");
+    await expect(page.locator(".egrid .eg.cur")).toHaveText("62");
+    await expect(page.locator(".esub")).toContainText("正在看第 62 集");
+
+    // 时间不重复
+    await expect(page.locator(".svtime")).toHaveText(/^\d{2}:\d{2} \/ \d{2}:\d{2}$/);
+
+    // 进度条填充非 0 宽（回归护栏：防止 scaleX/width 改造再次让进度条隐身）
+    const fillWidth = (await page.locator(".svbar .seek i").boundingBox())!.width;
+    expect(fillWidth).toBeGreaterThan(20);
+
+    // 工具条按钮顺序：上一集、下一集 icon 位于倍速前面
+    const prevBox = (await page.locator('.svacts button[aria-label="上一集"]').boundingBox())!;
+    const nextBox = (await page.locator('.svacts button[aria-label="下一集"]').boundingBox())!;
+    const speedBtn = page.locator('.svacts button[aria-label="切换倍速"]');
+    const speedBox = (await speedBtn.boundingBox())!;
+    expect(prevBox.x).toBeLessThan(nextBox.x);
+    expect(nextBox.x).toBeLessThan(speedBox.x);
+
+    // 倍速点击直接循环切换按钮文字，不弹出选择框
+    await expect(speedBtn).toHaveText("1.0×");
+    await speedBtn.click();
+    await expect(speedBtn).toHaveText("1.25×");
+    await expect(page.locator(".pmenu")).toHaveCount(0);
+
+    // 清晰度点击直接循环切换按钮文字，不弹出选择框
+    const qualBtn = page.locator('.svacts button[aria-label="切换清晰度"]');
+    await expect(qualBtn).toHaveText("自动");
+    await qualBtn.click();
+    await expect(qualBtn).toHaveText("1080P");
+    await expect(page.locator(".pmenu")).toHaveCount(0);
+
+    // 折叠 / 展开右侧选集栏
+    await page.click('.svtop button[aria-label="收起选集栏"]');
+    await expect(page.locator(".epanel")).toHaveClass(/collapsed/);
+    await page.click('.svtop button[aria-label="展开选集栏"]');
+    await expect(page.locator(".epanel")).not.toHaveClass(/collapsed/);
+
+    // 点击工具条「上一集」icon 切换到第 61 集：同剧切集应保留刚改过的倍速(1.25×)与清晰度(1080P)
+    await page.click('.svacts button[aria-label="上一集"]');
+    await expect(page).toHaveURL(/\/play\/2\/61$/);
+    await expect(page.locator('.svacts button[aria-label="切换倍速"]')).toHaveText("1.25×");
+    await expect(page.locator('.svacts button[aria-label="切换清晰度"]')).toHaveText("1080P");
+
+    // 再点工具条「下一集」切回第 62 集：仍保留 1.25× 与 1080P
+    await page.click('.svacts button[aria-label="下一集"]');
+    await expect(page).toHaveURL(/\/play\/2\/62$/);
+    await expect(page.locator('.svacts button[aria-label="切换倍速"]')).toHaveText("1.25×");
+    await expect(page.locator('.svacts button[aria-label="切换清晰度"]')).toHaveText("1080P");
+  });
+
+  test("1024px 宽屏不误走窄屏逻辑，从详情进入自动起播", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name === "mobile", "宽屏专属用例");
+
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.goto(`${BASE}/series/2`);
+    await page.waitForSelector(".detail .btn1");
+    await page.click(".detail .btn1");
+    await page.waitForURL(/\/play\/2\/\d+/);
+
+    await expect(page.locator(".stage video")).toHaveCount(1, { timeout: 10000 });
+
+    await page.locator('.egrid .eg:text-is("61")').click();
+    await expect(page).toHaveURL(/\/play\/2\/61$/);
+    await expect(page.locator(".egrid .eg.cur")).toHaveText("61");
+
+    await page.locator(".stage").click({ position: { x: 200, y: 300 } });
+    await expect(page.locator(".bigp")).toBeVisible();
+
+    // 恢复剧 2 演示种子观看进度，避免影响后续独立用例对第 62 集断点时长的断言
+    await page.evaluate(async () => {
+      await fetch("/api/history/progress", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          seriesId: "2",
+          source: "hongguo",
+          title: "重生七零:军嫂带娃虐渣去",
+          cover: "/test-assets/posters/p02_chongsheng.jpg",
+          ep: 62,
+          totalEps: 85,
+          updatedEps: 62,
+          positionSec: 74,
+          durationSec: 140,
+        }),
+      });
+    });
+  });
+
+  test("窄屏全屏形态：无开关/无弹框、铺满无偏移、循环切倍速清晰度、双击稳定暂停、上滑切下一集", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile", "移动端专属用例");
+
+    await page.goto(`${BASE}/play/2/62`);
+    await page.waitForSelector(".playpage");
+    await expect(page.locator(".bigp")).toBeVisible();
+    await expect(page.locator(".spill")).toHaveCount(0);
+    await expect(page.locator(".pvtop")).toBeVisible();
+
+    // 铺满视口无顶偏
+    const vpSize = page.viewportSize()!;
+    const stageBox = (await page.locator(".stage").boundingBox())!;
+    const topBox = (await page.locator(".pvtop").boundingBox())!;
+    expect(Math.abs(stageBox.y)).toBeLessThan(2);
+    expect(Math.abs(stageBox.height - vpSize.height)).toBeLessThan(2);
+    expect(topBox.y).toBeGreaterThanOrEqual(0);
+    expect(topBox.y).toBeLessThan(20);
+    const scrollOffset = await page.evaluate(() => {
+      const sb = document.querySelector(".stagebox") as HTMLElement | null;
+      const vp = document.querySelector(".vp") as HTMLElement | null;
+      return (sb?.scrollTop ?? 0) + (vp?.scrollTop ?? 0);
+    });
+    expect(scrollOffset).toBe(0);
+
+    // 时间行合并在一起（与宽屏同格式，不左右分开）
+    await expect(page.locator(".pvfoot .tm")).toHaveText(/^\d{2}:\d{2} \/ \d{2}:\d{2}$/);
+
+    // 移动端右轨：倍速与清晰度点击直接循环切文字，无弹框
+    const speedBtn = page.locator('.pvrail button[aria-label="切换倍速"]');
+    const qualBtn = page.locator('.pvrail button[aria-label="切换清晰度"]');
+    await expect(speedBtn).toContainText("1.0×");
+    await speedBtn.click();
+    await expect(speedBtn).toContainText("1.25×");
+    await expect(qualBtn).toContainText("自动");
+    await qualBtn.click();
+    await expect(qualBtn).toContainText("1080P");
+    await expect(page.locator(".pmenu")).toHaveCount(0);
+
+    // 暂停态（未点过播放）：在初始第 62 集直接下滑切到第 61 集，应自动播放且复用同一个 <video> 节点
+    await page.evaluate(() => {
+      const v = document.querySelector(".stage video");
+      if (v) (window as unknown as { __mingVideo?: Element }).__mingVideo = v;
+    });
+
+    // 选集抽屉支持 51-85 分段并点第 61 集
+    await page.click('.pvrail button[aria-label="选集"]');
+    await expect(page.locator(".epanel.open")).toBeVisible();
+    await expect(page.locator(".eranges .erng.on")).toHaveText("51-85");
+    await page.locator('.egrid .eg:text-is("61")').click();
+    await expect(page).toHaveURL(/\/play\/2\/61$/);
+
+    // 播放中在屏幕正中央双击暂停：稳稳停在暂停态不闪烁
+    await expect(page.locator(".stage video")).toHaveCount(1, { timeout: 10000 });
+    await expect(page.locator(".bigp")).toHaveCount(0, { timeout: 10000 });
+    const cx = Math.round(stageBox.width / 2);
+    const cy = Math.round(stageBox.height / 2);
+    await page.locator(".stage").click({ position: { x: cx, y: cy } });
+    await page.waitForTimeout(80);
+    await page.locator(".stage").click({ position: { x: cx, y: cy } });
+    await expect(page.locator(".bigp")).toBeVisible();
+    await page.waitForTimeout(350);
+    await expect(page.locator(".bigp")).toBeVisible();
+
+    // 小幅慢拖未过阈值（约 70px）应回弹留在第 61 集，不误切且保持暂停态；拖动过程中下一集槽可见且 1:1 跟手
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.65));
+    await page.mouse.down();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.65) - 70, { steps: 10 });
+    await expect(page.locator(".stage-slide-next")).toContainText("第 62 集");
+    await page.waitForTimeout(120); // 停顿消除甩动初速度，模拟慢拖犹豫
+    await page.mouse.up();
+    await page.waitForTimeout(320);
+    await expect(page).toHaveURL(/\/play\/2\/61$/);
+    await expect(page.locator(".stage-slide-next")).toHaveCount(0);
+    await expect(page.locator(".bigp")).toBeVisible();
+
+    // 暂停态向上滑动切下一集（第 61 集 → 第 62 集）：自动播放（不弹出大播放按钮，video 处于播放态），并保留 1.25× 与 1080P
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.72));
+    await page.mouse.down();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.32), { steps: 6 });
+    await page.mouse.up();
+    await expect(page).toHaveURL(/\/play\/2\/62$/);
+    await expect(page.locator(".bigp")).toHaveCount(0, { timeout: 10000 });
+    await expect
+      .poll(() => page.evaluate(() => (document.querySelector(".stage video") as HTMLVideoElement | null)?.paused), {
+        timeout: 10000,
+      })
+      .toBe(false);
+    await expect(page.locator('.pvrail button[aria-label="切换倍速"]')).toContainText("1.25×");
+    await expect(page.locator('.pvrail button[aria-label="切换清晰度"]')).toContainText("1080P");
+
+    // 播放态向下滑动切回上一集（第 62 集 → 第 61 集）：同样自动播放
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.3));
+    await page.mouse.down();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.72), { steps: 6 });
+    await page.mouse.up();
+    await expect(page).toHaveURL(/\/play\/2\/61$/);
+    await expect(page.locator(".bigp")).toHaveCount(0, { timeout: 10000 });
+    await expect
+      .poll(() => page.evaluate(() => (document.querySelector(".stage video") as HTMLVideoElement | null)?.paused), {
+        timeout: 10000,
+      })
+      .toBe(false);
+
+    // 播放态再次上滑切第 62 集：自动播放，且整个切集链路复用同一个 <video> DOM 实例
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.72));
+    await page.mouse.down();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.32), { steps: 6 });
+    await page.mouse.up();
+    await expect(page).toHaveURL(/\/play\/2\/62$/);
+    await expect(page.locator(".bigp")).toHaveCount(0, { timeout: 10000 });
+    await expect
+      .poll(() => page.evaluate(() => (document.querySelector(".stage video") as HTMLVideoElement | null)?.paused), {
+        timeout: 10000,
+      })
+      .toBe(false);
+    const reusedVideo = await page.evaluate(
+      () => document.querySelector(".stage video") === (window as unknown as { __mingVideo?: Element }).__mingVideo,
+    );
+    expect(reusedVideo).toBe(true);
+
+    // 暂停态向下滑动切上一集（第 62 集双击暂停 → 下滑切第 61 集）：同样自动播放
+    await page.locator(".stage").click({ position: { x: cx, y: cy } });
+    await page.waitForTimeout(80);
+    await page.locator(".stage").click({ position: { x: cx, y: cy } });
+    await expect(page.locator(".bigp")).toBeVisible();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.3));
+    await page.mouse.down();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.72), { steps: 6 });
+    await page.mouse.up();
+    await expect(page).toHaveURL(/\/play\/2\/61$/);
+    await expect(page.locator(".bigp")).toHaveCount(0, { timeout: 10000 });
+    await expect
+      .poll(() => page.evaluate(() => (document.querySelector(".stage video") as HTMLVideoElement | null)?.paused), {
+        timeout: 10000,
+      })
+      .toBe(false);
+
+    // 切回第 62 集（剧 2 已更新末集），继续上滑应触发边界回弹与提示而不跳转
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.72));
+    await page.mouse.down();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.32), { steps: 6 });
+    await page.mouse.up();
+    await expect(page).toHaveURL(/\/play\/2\/62$/);
+
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.72));
+    await page.mouse.down();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.32), { steps: 6 });
+    await expect(page.locator(".swipe-edge.bottom")).toHaveText("已经是最后一集");
+    await page.mouse.up();
+    await page.waitForTimeout(320);
+    await expect(page).toHaveURL(/\/play\/2\/62$/);
+  });
+
+  test("窄屏冷进入暂停态（未点过播放）直接下滑切集也自动播放", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile", "移动端专属用例");
+
+    await page.goto(`${BASE}/play/2/62`);
+    await page.waitForSelector(".playpage");
+    await expect(page.locator(".bigp")).toBeVisible();
+
+    const stageBox = (await page.locator(".stage").boundingBox())!;
+    const cx = Math.round(stageBox.width / 2);
+
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.3));
+    await page.mouse.down();
+    await page.mouse.move(cx, Math.round(stageBox.height * 0.72), { steps: 6 });
+    await page.mouse.up();
+
+    await expect(page).toHaveURL(/\/play\/2\/61$/);
+    await expect(page.locator(".bigp")).toHaveCount(0, { timeout: 10000 });
+    await expect
+      .poll(() => page.evaluate(() => (document.querySelector(".stage video") as HTMLVideoElement | null)?.paused), {
+        timeout: 10000,
+      })
+      .toBe(false);
+  });
+});

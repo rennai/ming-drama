@@ -1,0 +1,137 @@
+"use client";
+
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { api, type Me, type Prefs } from "@/lib/client";
+
+/** 全局 Provider：Toast + 会话/个人偏好上下文 */
+
+const THEME_STORAGE_KEY = "mingdrama:theme";
+
+function readCachedTheme(): Prefs["theme"] | null {
+  try {
+    const v = window.localStorage.getItem(THEME_STORAGE_KEY);
+    return v === "system" || v === "light" || v === "dark" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedTheme(theme: Prefs["theme"]) {
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch {
+    /* 隐私模式或存储受限时忽略 */
+  }
+}
+
+const ToastCtx = createContext<(msg: string) => void>(() => {});
+export const useToast = () => useContext(ToastCtx);
+
+interface SessionCtx {
+  me: Me | null;
+  refreshMe: () => Promise<void>;
+  prefs: Prefs;
+  setPrefs: (patch: Partial<Prefs>) => void;
+}
+
+const emptyPrefs: Prefs = {
+  theme: "system",
+  defaultQuality: "auto",
+  speedStep: 0.5,
+  downloadTemplate: "{剧名}/第{集}集-{标题}",
+  notifyNewEp: true,
+};
+
+const SessionCtxObj = createContext<SessionCtx>({
+  me: null,
+  refreshMe: async () => {},
+  prefs: emptyPrefs,
+  setPrefs: () => {},
+});
+export const useSession = () => useContext(SessionCtxObj);
+
+export function Providers({ children }: { children: ReactNode }) {
+  const [toast, setToast] = useState("");
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const show = useCallback((m: string) => {
+    setToast(m);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => setToast(""), 1700);
+  }, []);
+  const [me, setMe] = useState<Me | null>(null);
+  const [prefs, setPrefsState] = useState<Prefs>(emptyPrefs);
+  // 标记偏好是否已由服务端或用户交互确认，避免水合首帧用默认 system 冲掉防闪脚本设好的模式
+  const [prefsSynced, setPrefsSynced] = useState(false);
+
+  const refreshMe = useCallback(async () => {
+    try {
+      const m = await api.get<Me>("/api/auth/me");
+      setMe(m);
+    } catch {
+      /* 未登录或网络错误 */
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.location.pathname.startsWith("/login")) return;
+    api.get<Me>("/api/auth/me").then(setMe).catch(() => {});
+    api.get<{ prefs: Prefs }>("/api/me/prefs")
+      .then((r) => {
+        setPrefsState(r.prefs);
+        writeCachedTheme(r.prefs.theme);
+        setPrefsSynced(true);
+      })
+      .catch(() => {});
+  }, []);
+
+  const setPrefs = useCallback(
+    (patch: Partial<Prefs>) => {
+      setPrefsState((p) => ({ ...p, ...patch }));
+      if (patch.theme) {
+        writeCachedTheme(patch.theme);
+        setPrefsSynced(true);
+      }
+      api.put("/api/me/prefs", patch).catch((e) => {
+        show(e?.message ?? "偏好保存失败");
+      });
+    },
+    [show],
+  );
+
+  // 明暗模式：跟随系统 / 浅 / 深，通过 html[data-mode] 驱动当前主题的亮/暗 Token
+  useEffect(() => {
+    const root = document.documentElement;
+    const activeTheme = prefsSynced ? prefs.theme : (readCachedTheme() ?? prefs.theme);
+    const apply = () => {
+      const dark =
+        activeTheme === "dark" ||
+        (activeTheme === "system" && !window.matchMedia("(prefers-color-scheme: light)").matches);
+      root.dataset.mode = dark ? "dark" : "light";
+      const themeColor = dark ? "#0a0a0d" : "#f5f4f0";
+      document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
+        m.content = themeColor;
+      });
+    };
+    apply();
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [prefs.theme, prefsSynced]);
+
+  return (
+    <ToastCtx.Provider value={show}>
+      <SessionCtxObj.Provider value={{ me, refreshMe, prefs, setPrefs }}>
+        {children}
+        {toast && <div className="toast">{toast}</div>}
+      </SessionCtxObj.Provider>
+    </ToastCtx.Provider>
+  );
+}
