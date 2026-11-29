@@ -37,6 +37,11 @@ function resolveDevOrigins(): string[] {
 const nextConfig: NextConfig = {
   // 自托管部署形态：standalone 输出，配合 Dockerfile 使用
   output: "standalone",
+  // 站点封面使用原生 <img>（PosterImg）直出，不走 Next.js 服务端图片优化，排除未使用的 sharp/libvips（省 ~19MB 镜像体积）
+  images: { unoptimized: true },
+  outputFileTracingExcludes: {
+    "*": ["node_modules/sharp/**", "node_modules/@img/**", "node_modules/.pnpm/sharp*/**", "node_modules/.pnpm/@img+*/**"],
+  },
   // 仅开发环境生效，允许局域网设备调试
   allowedDevOrigins: resolveDevOrigins(),
   // 元数据接口轻量；私有站不用 ISR/预取（tech-stack 落地资源防护）
