@@ -256,7 +256,8 @@ a{color:inherit;text-decoration:none}
 .btn.danger{background:var(--status-danger-soft);color:var(--status-danger);border-color:var(--status-danger-border);font-weight:600}
 .btn.ghost{border-color:transparent}
 .btn.sm{padding:4px 10px;font-size:11.5px}
-.inp{background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:8px 12px;font-size:13px;color:var(--text-primary);outline:none;min-width:0;max-width:100%}
+/* 窄屏输入控件字号 ≥16px，避免 iOS Safari/WKWebView 聚焦时自动放大页面 */
+.inp{background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:7px 12px;font-size:16px;color:var(--text-primary);outline:none;min-width:0;max-width:100%}
 .inp:focus{border-color:var(--accent)}
 .switch{display:inline-flex;align-items:center;width:34px;height:20px;border-radius:var(--radius-pill);background:var(--switch-track);position:relative;flex:none;cursor:pointer;transition:background-color .18s ease}
 .switch i{position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:50%;background:var(--switch-thumb);transform:translateX(0);transition:transform .18s cubic-bezier(.22,1,.36,1)}
@@ -279,7 +280,7 @@ a{color:inherit;text-decoration:none}
 .setrow:last-child{border-bottom:0}
 .setrow .sk{width:88px;flex:none;font-size:12.5px}
 .setrow .sv{flex:1;min-width:0;display:flex;gap:7px;align-items:center;flex-wrap:wrap;color:var(--text-muted);font-size:12px}
-.setrow .sv input{background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:7px 12px;outline:none;width:200px;max-width:100%;min-width:0;color:var(--text-primary)}
+.setrow .sv input{background:var(--bg-canvas);border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:6px 12px;font-size:16px;outline:none;width:200px;max-width:100%;min-width:0;color:var(--text-primary)}
 .setrow .sv input:focus{border-color:var(--accent)}
 .switem{display:inline-flex;align-items:center;gap:6px;flex-wrap:nowrap}
 .sublist{width:100%;display:flex;flex-direction:column;gap:6px;margin-bottom:4px}
@@ -299,7 +300,7 @@ a{color:inherit;text-decoration:none}
 .modal-fld{display:flex;flex-direction:column;gap:5px}
 .modal-fld label{font-size:12px;color:var(--text-muted)}
 .modal-ft{display:flex;justify-content:flex-end;gap:8px;margin-top:4px;flex-wrap:wrap}
-.ta{width:100%;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);border-radius:9px;padding:9px 12px;outline:none;font-size:13px;color:var(--text-primary);resize:none}
+.ta{width:100%;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);border-radius:9px;padding:9px 12px;outline:none;font-size:16px;color:var(--text-primary);resize:none}
 .seg{display:flex;border:1px solid var(--border-subtle);border-radius:var(--radius-md);overflow:hidden}
 .seg button{padding:5px 14px;font-size:12.5px;color:var(--text-muted)}
 .seg button.on{background:var(--bg-surface-elevated);color:var(--text-primary);font-weight:600}
@@ -313,11 +314,11 @@ a{color:inherit;text-decoration:none}
 .linkrow{display:flex;align-items:center;gap:12px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-lg);padding:13px 14px;margin-bottom:10px;cursor:pointer}
 .linkrow b{font-size:13px}
 .linkrow .arr{color:var(--text-muted)}
-/* 搜索 */
+/* 搜索（窄屏输入 ≥16px 防 iOS 聚焦放大；min-width:0 + 按钮 flex:none 防窄屏挤出按钮） */
 .sbig{display:flex;gap:10px;margin:14px 0 8px}
-.sbig input{flex:1;font-size:14px;padding:11px 16px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-pill);outline:none;color:var(--text-primary)}
+.sbig input{flex:1;min-width:0;width:100%;font-size:16px;padding:10px 16px;background:var(--bg-surface);border:1px solid var(--border-subtle);border-radius:var(--radius-pill);outline:none;color:var(--text-primary)}
 /* 直接子选择器：避免误伤搜索框内右侧的 .sclr 清空按钮（权重高于类选择器） */
-.sbig > button{background:var(--accent);color:var(--accent-contrast);font-weight:700;border-radius:var(--radius-pill);padding:0 20px;font-size:13px}
+.sbig > button{flex:none;white-space:nowrap;background:var(--accent);color:var(--accent-contrast);font-weight:700;border-radius:var(--radius-pill);padding:0 20px;font-size:13px}
 /* 搜索框内一键清空（仅在输入非空时渲染；与原型 01-portal.html 同构） */
 .swrap{position:relative;flex:1;display:flex;min-width:0}
 .swrap input{padding-right:38px}
@@ -330,7 +331,7 @@ a{color:inherit;text-decoration:none}
 .loginwrap .sub{color:var(--text-muted);font-size:12.5px;margin-bottom:20px}
 .loginwrap .fld2{margin-bottom:14px}
 .loginwrap label{display:block;font-size:12px;color:var(--text-muted);margin-bottom:6px}
-.loginwrap input{width:100%;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);border-radius:9px;padding:10px 14px;outline:none;color:var(--text-primary)}
+.loginwrap input{width:100%;font-size:16px;background:var(--bg-surface-elevated);border:1px solid var(--border-subtle);border-radius:9px;padding:10px 14px;outline:none;color:var(--text-primary)}
 .loginwrap .btnin{width:100%;background:var(--accent);color:var(--accent-contrast);font-weight:800;font-size:15px;padding:11px 0;border-radius:var(--radius-card)}
 /* toast */
 .toast{position:absolute;left:50%;bottom:calc(86px + max(0px,calc(var(--sab) - 18px)));transform:translateX(-50%);animation:md-toast-in .18s ease both;background:var(--toast-bg);border:1px solid var(--toast-border);color:var(--toast-text);font-size:11.5px;padding:6px 14px;border-radius:var(--radius-pill);z-index:99;white-space:nowrap}
@@ -447,7 +448,9 @@ a{color:inherit;text-decoration:none}
  .setrow{gap:14px;padding:13px 0}
  .setrow .sk{width:130px;font-size:13.5px}
  .setrow .sv{font-size:13px;gap:8px}
- .setrow .sv input{width:320px}
+ .setrow .sv input{width:320px;font-size:13px;padding:7px 12px}
+ .inp{padding:8px 12px;font-size:13px}
+ .ta{font-size:13px}
  .modalbk{align-items:center;padding:16px}
  .modal{max-width:460px;border-radius:14px;border:1px solid var(--border-subtle);box-shadow:var(--shadow-modal);animation:md-modal-pop .2s cubic-bezier(.22,1,.36,1) both}
  .modal-bd{padding:16px}

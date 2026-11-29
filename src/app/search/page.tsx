@@ -185,6 +185,13 @@ function SearchInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spKey]);
 
+  // 仅桌面精细指针设备自动聚焦：移动端挂载时 autoFocus 易出现不弹软键盘的假聚焦态
+  useEffect(() => {
+    if (typeof window !== "undefined" && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+      inputRef.current?.focus();
+    }
+  }, []);
+
   // 离开页面：中止所有在途搜索请求
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -223,7 +230,6 @@ function SearchInner() {
       <div className="sbig">
         <div className="swrap">
           <input
-            autoFocus
             ref={inputRef}
             value={q}
             onChange={(e) => onInput(e.target.value)}

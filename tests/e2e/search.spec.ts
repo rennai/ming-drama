@@ -81,4 +81,33 @@ test.describe("搜索页状态闭环", () => {
       await page.request.post(`${BASE}/api/me/search-history`, { data: { keyword: "漫剧" } });
     }
   });
+
+  test("移动端失焦后再聚焦搜索框：字号 ≥16px 防 iOS 缩放且搜索按钮不超出屏幕", async ({ page }) => {
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`${BASE}/search`);
+      const input = page.locator(".sbig input");
+      const btn = page.locator('.sbig > button:has-text("搜索")');
+      await expect(input).toBeVisible();
+      await expect(btn).toBeVisible();
+
+      // 模拟：点击空白处失焦 -> 再点击搜索框聚焦
+      await page.locator(".mhead").click();
+      await expect(input).not.toBeFocused();
+      await input.click();
+      await expect(input).toBeFocused();
+
+      const fontSize = await input.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+      expect(fontSize, `width=${width} 输入框字号须 ≥16px 防 iOS 自动放大`).toBeGreaterThanOrEqual(16);
+
+      const btnBox = (await btn.boundingBox())!;
+      const inputBox = (await input.boundingBox())!;
+      expect(btnBox.x + btnBox.width, `width=${width} 搜索按钮右边界不超屏`).toBeLessThanOrEqual(width);
+      expect(inputBox.x + inputBox.width, `width=${width} 输入框不溢出覆盖按钮`).toBeLessThanOrEqual(btnBox.x);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      );
+      expect(overflow, `width=${width} 页面无横向溢出`).toBe(false);
+    }
+  });
 });
