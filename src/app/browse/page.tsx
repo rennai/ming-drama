@@ -7,6 +7,7 @@ import { Card } from "@/components/cards";
 import { Ic } from "@/components/icons";
 import { useToast } from "@/components/providers";
 import { api } from "@/lib/client";
+import { pickDefaultChannel } from "@/lib/channel";
 import { buildBrowseQuery, parseBrowseParams, type BrowseParams } from "@/lib/url-params";
 import { CardGridSkeleton } from "@/components/skeletons";
 import type { SourceEntry } from "@/lib/source";
@@ -94,7 +95,7 @@ function BrowseInner() {
   const channels = cur?.channels ?? [];
   const hasChannels = channels.length > 0;
   const activeChannel = hasChannels
-    ? (channels.find((c) => c.id === channel) ?? channels[0]!)
+    ? (channels.find((c) => c.id === channel) ?? pickDefaultChannel(channels))
     : null;
 
   /** 用户操作后把精简查询参数同步进地址栏（默认值省略，replaceState 不产生历史记录）；

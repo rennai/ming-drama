@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { jsonError, withAuth } from "@/lib/api";
+import { pickDefaultChannel } from "@/lib/channel";
 import { getAdapter } from "@/lib/source";
 
 const querySchema = z.object({
-  category: z.string().default("real-drama"),
+  category: z.string().optional(),
   genre: z.string().default(""),
   page: z.coerce.number().int().min(1).default(1),
   sort: z.enum(["hot", "new"]).default("hot"),
@@ -20,8 +21,18 @@ export const GET = withAuth(async ({ req }) => {
   const { category, genre, page, sort, source } = parsed.data;
   const adapter = getAdapter(source);
   if (!adapter) return jsonError("SOURCE_NOT_FOUND", "来源不存在或未启用", 404);
+  const effectiveCategory =
+    category ||
+    pickDefaultChannel(adapter.channels?.() ?? [])?.id ||
+    adapter.categories()[0] ||
+    "ai-drama";
   try {
-    const result = await adapter.catalog({ category, genre: genre || undefined, page, sort });
+    const result = await adapter.catalog({
+      category: effectiveCategory,
+      genre: genre || undefined,
+      page,
+      sort,
+    });
     return NextResponse.json(result);
   } catch (e) {
     // 降级：上游失败返回空列表 + failed 标记（列表缓存与降级显示）

@@ -31,17 +31,18 @@ test.describe("找剧页筛选", () => {
   test("频道、题材、榜单联动且列表随之变化", async ({ page }) => {
     await page.goto(`${BASE}/browse`);
     await expect(page.locator(".grid")).toHaveCSS("opacity", "1");
-    // 默认落「真人」频道 +「全部」题材
-    await expect(row(page, "频道").locator(".chip.on")).toHaveText("真人");
+    // 频道保持原顺序展示，默认按 AI > 漫剧 > 真人 > 首项 落「AI」频道 +「全部」题材
+    await expect(row(page, "频道").locator(".chip")).toHaveText(["真人", "漫剧", "AI", "榜单"]);
+    await expect(row(page, "频道").locator(".chip.on")).toHaveText("AI");
     await expect(row(page, "题材").locator(".chip.on")).toHaveText("全部");
     // 无假排序与「换一批」
     await expect(page.locator(".ftool")).not.toContainText("换一批");
     await expect(page.locator(".ftool")).not.toContainText("排序");
 
-    const realAll = await page.locator(".grid .card").allInnerTexts();
-    expect(realAll.length).toBeGreaterThan(0);
+    const aiAll = await page.locator(".grid .card").allInnerTexts();
+    expect(aiAll.length).toBeGreaterThan(0);
 
-    // 真人频道下点选具体题材：两个题材列表不同且小于全部
+    // AI 频道下点选具体题材：题材列表小于全部
     const resSweet = page.waitForResponse((r) =>
       decodeURIComponent(r.url()).includes("genre=甜宠"),
     );
@@ -50,9 +51,9 @@ test.describe("找剧页筛选", () => {
     await expect(page.locator(".grid")).toHaveCSS("opacity", "1");
     const sweet = await page.locator(".grid .card").allInnerTexts();
     expect(sweet.length).toBeGreaterThan(0);
-    expect(sweet.length).toBeLessThan(realAll.length);
+    expect(sweet.length).toBeLessThan(aiAll.length);
 
-    // 切换到「漫剧」频道，题材行换为漫剧对应题材，列表与真人无交集
+    // 切换到「漫剧」频道，题材行换为漫剧对应题材，列表与 AI 无交集
     const resComic = page.waitForResponse((r) =>
       decodeURIComponent(r.url()).includes("category=comic-drama"),
     );
@@ -63,7 +64,7 @@ test.describe("找剧页筛选", () => {
     await expect(row(page, "题材").locator(".chip.on")).toHaveText("全部");
     const comic = await page.locator(".grid .card").allInnerTexts();
     expect(comic.length).toBeGreaterThan(0);
-    expect(comic.filter((t) => realAll.includes(t))).toEqual([]);
+    expect(comic.filter((t) => aiAll.includes(t))).toEqual([]);
 
     // 切换到「榜单」频道，第二行变为「榜单」并可切换「新剧榜」
     const resRank = page.waitForResponse((r) =>
@@ -168,9 +169,11 @@ test.describe("找剧页筛选", () => {
     await page.goto(`${BASE}/`);
     const hero = page.locator(".hero");
     await expect(hero).toBeVisible();
-    // 初始焦点与首张缩略图同源，无虚假「播放中」角标，无冗余第二排按钮
-    await expect(hero.locator("h2")).toHaveText("长夜将明");
-    await expect(hero.locator(".thumbs .th")).toHaveCount(5);
+    // 热播短剧保持 真人/最新/漫剧/AI 顺序，默认选中 AI；Hero 跟随默认频道前 5 部（固定数据 AI 剧 2 部：云端求生指南、AI 恋人的第七天）
+    await expect(page.locator(".sechead .tabs button")).toHaveText(["真人", "最新", "漫剧", "AI"]);
+    await expect(page.locator(".sechead .tabs button.on")).toHaveText("AI");
+    await expect(hero.locator("h2")).toHaveText("云端求生指南");
+    await expect(hero.locator(".thumbs .th")).toHaveCount(2);
     await expect(hero.locator(".thumbs .th").first()).toHaveClass(/\bon\b/);
     await expect(hero.locator(".thumbs")).not.toContainText("播放中");
     await expect(hero.locator(".in .btns")).toHaveCount(1);
@@ -178,27 +181,27 @@ test.describe("找剧页筛选", () => {
     // 点击未选中的第 2 张缩略图：切换焦点剧并停留在首页
     await hero.locator(".thumbs .th").nth(1).click();
     await expect(page).toHaveURL(`${BASE}/`);
-    await expect(hero.locator("h2")).toHaveText("迷雾列车");
+    await expect(hero.locator("h2")).toHaveText("AI 恋人的第七天");
     await expect(hero.locator(".thumbs .th").nth(1)).toHaveClass(/\bon\b/);
 
     // 缩略图左右箭头循环切换上一部/下一部
     await hero.locator('.thumbs .thnav[aria-label="上一部"]').click();
-    await expect(hero.locator("h2")).toHaveText("长夜将明");
+    await expect(hero.locator("h2")).toHaveText("云端求生指南");
     await hero.locator('.thumbs .thnav[aria-label="上一部"]').click();
-    await expect(hero.locator("h2")).toHaveText("逆天神瞳");
+    await expect(hero.locator("h2")).toHaveText("AI 恋人的第七天");
     await hero.locator('.thumbs .thnav[aria-label="下一部"]').click();
-    await expect(hero.locator("h2")).toHaveText("长夜将明");
+    await expect(hero.locator("h2")).toHaveText("云端求生指南");
 
     // 切换下方「热播短剧」Tab 不污染顶部 Hero 焦点
     const resComic = page.waitForResponse((r) => r.url().includes("category=comic-drama"));
     await page.locator('.sechead .tabs button:has-text("漫剧")').click();
     await resComic;
-    await expect(hero.locator("h2")).toHaveText("长夜将明");
-    await expect(hero.locator(".thumbs .th")).toHaveCount(5);
+    await expect(hero.locator("h2")).toHaveText("云端求生指南");
+    await expect(hero.locator(".thumbs .th")).toHaveCount(2);
 
     // 再次点击当前已选中的缩略图：跳转该剧详情页（而非播放页）
     await hero.locator(".thumbs .th.on").click();
-    await expect(page).toHaveURL(`${BASE}/series/3`);
+    await expect(page).toHaveURL(`${BASE}/series/7`);
   });
 
   test("PWA 独立窗口安全区：顶部状态栏与底部 Home 条不遮挡页头、返回钮、底栏与播放控件", async ({ page }) => {
