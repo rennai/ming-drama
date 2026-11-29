@@ -113,7 +113,7 @@ class HongguoAdapter implements SourceAdapter {
         ? opts.genre
         : "hot-drama";
       const r = await catalogMod.catalog({ category: board, page: opts.page });
-      return { items: r.items, page: opts.page, hasMore: r.hasMore, source: this.id };
+      return { items: r.items, page: opts.page, hasMore: r.hasMore, totalPages: r.totalPages, source: this.id };
     }
     const r = await catalogMod.catalog({
       category: opts.category,
@@ -127,6 +127,7 @@ class HongguoAdapter implements SourceAdapter {
       items: r.items,
       page: opts.page,
       hasMore: r.hasMore,
+      totalPages: r.totalPages,
       source: this.id,
       ...(genres ? { genres } : {}),
     };

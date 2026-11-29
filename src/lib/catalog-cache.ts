@@ -19,6 +19,7 @@ export interface CatalogMeta {
 export interface CatalogListEntry {
   items: SeriesSummary[];
   hasMore: boolean;
+  totalPages?: number;
   genres?: FilterOption[];
 }
 
@@ -103,6 +104,7 @@ export function writeCatalogList(key: string, result: CatalogResult): void {
     value: {
       items: result.items,
       hasMore: result.hasMore,
+      ...(result.totalPages !== undefined ? { totalPages: result.totalPages } : {}),
       ...(result.genres?.length ? { genres: result.genres } : {}),
     },
   });

@@ -124,7 +124,15 @@ class HemaAdapter implements SourceAdapter {
     const items = ((pp.bookList ?? []) as HmItem[])
       .map(norm)
       .filter((s): s is SeriesSummary => s !== null);
-    return { items, page: opts.page, hasMore: opts.page < (Number(pp.pages) || 0), source: this.id };
+    const rawPages = Number(pp.pages);
+    const totalPages = Number.isFinite(rawPages) && rawPages >= 1 ? Math.floor(rawPages) : undefined;
+    return {
+      items,
+      page: opts.page,
+      hasMore: items.length > 0 && opts.page < (totalPages ?? 0),
+      ...(totalPages !== undefined ? { totalPages } : {}),
+      source: this.id,
+    };
   }
   async search(q: string): Promise<SearchGroup> {
     const res = await fetch(`${HOST}/seo/video/6007`, {

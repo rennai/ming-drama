@@ -155,6 +155,60 @@ test.describe("找剧页筛选", () => {
     await expect(page.locator(".pgbar .pg.on")).toHaveText("1");
   });
 
+  test("分页器按真实总页数渲染：单页只显示 1，两页内容只显示 1/2 不多出第 3 页", async ({ page }) => {
+    // 固定数据默认仅 1 页：分页器只渲染第 1 页且上下页均禁用
+    await page.goto(`${BASE}/browse`);
+    await expect(page.locator(".grid .card").first()).toBeVisible();
+    await expect(page.locator('.pgbar .pg:not([aria-label])')).toHaveText(["1"]);
+    await expect(page.locator('.pgbar .pg[aria-label="上一页"]')).toBeDisabled();
+    await expect(page.locator('.pgbar .pg[aria-label="下一页"]')).toBeDisabled();
+
+    // 模拟只有 2 页内容的真实上游：第 1 页与第 2 页均只显示 [1, 2]，绝不多出第 3 页
+    const mkItem = (id: string, title: string) => ({
+      id,
+      source: "hongguo",
+      title,
+      cover: "",
+      tags: ["甜宠"],
+      status: "fin",
+      updatedEps: 60,
+      totalEps: 60,
+      heat: "100万",
+    });
+    await page.route("**/api/catalog?*", async (route) => {
+      const u = new URL(route.request().url());
+      if (u.searchParams.get("category") !== "comic-drama") {
+        await route.continue();
+        return;
+      }
+      const p = Number(u.searchParams.get("page") ?? "1");
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          source: "hongguo",
+          page: p,
+          hasMore: p < 2,
+          totalPages: 2,
+          items: [mkItem(`mock-${p}`, `双页测试剧第${p}页`)],
+        }),
+      });
+    });
+
+    await row(page, "频道").locator(".chip", { hasText: /^漫剧$/ }).click();
+    await expect(page.locator(".grid .card").first()).toContainText("双页测试剧第1页");
+    await expect(page.locator('.pgbar .pg:not([aria-label])')).toHaveText(["1", "2"]);
+    await expect(page.locator('.pgbar .pg[aria-label="上一页"]')).toBeDisabled();
+    await expect(page.locator('.pgbar .pg[aria-label="下一页"]')).toBeEnabled();
+
+    await page.locator(".pgbar .pg", { hasText: /^2$/ }).click();
+    await expect(page.locator(".grid .card").first()).toContainText("双页测试剧第2页");
+    await expect(page.locator('.pgbar .pg:not([aria-label])')).toHaveText(["1", "2"]);
+    await expect(page.locator(".pgbar .pg.on")).toHaveText("2");
+    await expect(page.locator('.pgbar .pg[aria-label="上一页"]')).toBeEnabled();
+    await expect(page.locator('.pgbar .pg[aria-label="下一页"]')).toBeDisabled();
+  });
+
   test("切换未缓存频道时显示骨架屏而非半透明旧列表，切回已访问频道秒开不重复发请求", async ({ page }) => {
     await page.goto(`${BASE}/browse`);
     await expect(page.locator(".grid .card").first()).toBeVisible();

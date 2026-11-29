@@ -84,6 +84,8 @@ describe("目录筛选项按来源声明", () => {
       { id: "comeback", label: "逆袭" },
     ]);
     expect(r.items[0]?.heat).toBe("6377万");
+    expect(r.totalPages).toBe(3);
+    expect(r.hasMore).toBe(true);
   });
 
   it("红果：频道 + 具体题材透传到官网分类页路径", async () => {

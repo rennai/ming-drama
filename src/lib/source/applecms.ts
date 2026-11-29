@@ -80,7 +80,15 @@ class AppleCmsAdapter implements SourceAdapter {
       totalEps: 0,
       heat: v.vod_remarks ?? "",
     }));
-    return { items, page: opts.page, hasMore: opts.page < (r.pagecount ?? 1), source: this.id };
+    const rawPages = Number(r.pagecount);
+    const totalPages = Number.isFinite(rawPages) && rawPages >= 1 ? Math.floor(rawPages) : 1;
+    return {
+      items,
+      page: opts.page,
+      hasMore: items.length > 0 && opts.page < totalPages,
+      totalPages,
+      source: this.id,
+    };
   }
   async search(q: string): Promise<SearchGroup> {
     const r = await this.api<CmsListResp>(`ac=list&wd=${encodeURIComponent(q)}`);

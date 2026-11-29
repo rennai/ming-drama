@@ -43,11 +43,12 @@ describe("前端共享目录缓存（catalog-cache）", () => {
   it("列表缓存区分新鲜期（<2m）、陈旧期（2m~10m）与硬过期（>=10m）", () => {
     vi.useFakeTimers();
     const key = catalogCacheKey({ source: "hongguo", category: "ai-drama", page: 1 });
-    writeCatalogList(key, sampleResult());
+    writeCatalogList(key, sampleResult({ totalPages: 2 }));
 
     const fresh = readCatalogList(key);
     expect(fresh?.stale).toBe(false);
     expect(fresh?.entry.items).toHaveLength(1);
+    expect(fresh?.entry.totalPages).toBe(2);
 
     vi.advanceTimersByTime(3 * 60_000);
     const stale = readCatalogList(key);

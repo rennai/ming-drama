@@ -43,6 +43,8 @@ export interface CatalogResult {
   items: SeriesSummary[];
   page: number;
   hasMore: boolean;
+  /** 上游明确提供的总页数（无此信息的来源如西饭省略，前端退化为按 hasMore 推算） */
+  totalPages?: number;
   source: SourceId;
   /** 当前频道动态支持的题材选项（如红果官网 selectorList） */
   genres?: FilterOption[];

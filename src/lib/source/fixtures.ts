@@ -247,11 +247,11 @@ export class FixedDataAdapter implements SourceAdapter {
       // 原型首页热播网格的固定顺序 [2,5,11,1,8,9,3,10]
       const order = ["2", "5", "11", "1", "8", "9", "3", "10"];
       const items = order.map((id) => byId(id)!).filter(Boolean).map(stripImg);
-      return { items, page: opts.page, hasMore: false, source: this.id };
+      return { items, page: opts.page, hasMore: false, totalPages: 1, source: this.id };
     }
     if (opts.category === "rank") {
       const items = boardItems(opts.genre || "hot-drama").map(stripImg);
-      return { items, page: opts.page, hasMore: false, source: this.id };
+      return { items, page: opts.page, hasMore: false, totalPages: 1, source: this.id };
     }
     if (
       opts.category === "new-drama" ||
@@ -259,7 +259,13 @@ export class FixedDataAdapter implements SourceAdapter {
       opts.category === "hot-search-drama" ||
       opts.category.startsWith("hot-")
     ) {
-      return { items: boardItems(opts.category).map(stripImg), page: opts.page, hasMore: false, source: this.id };
+      return {
+        items: boardItems(opts.category).map(stripImg),
+        page: opts.page,
+        hasMore: false,
+        totalPages: 1,
+        source: this.id,
+      };
     }
     if (opts.category === "real-drama" || opts.category === "comic-drama" || opts.category === "ai-drama") {
       const pool = channelPool(opts.category);
@@ -272,6 +278,7 @@ export class FixedDataAdapter implements SourceAdapter {
         items,
         page: opts.page,
         hasMore: false,
+        totalPages: 1,
         source: this.id,
         genres: channelGenres(opts.category),
       };
@@ -282,7 +289,7 @@ export class FixedDataAdapter implements SourceAdapter {
       .sort((a, b) =>
         opts.sort === "hot" ? parseInt(b.heat) - parseInt(a.heat) : Number(b.id) - Number(a.id),
       );
-    return { items: list.map(stripImg), page: opts.page, hasMore: false, source: this.id };
+    return { items: list.map(stripImg), page: opts.page, hasMore: false, totalPages: 1, source: this.id };
   }
   async search(q: string): Promise<SearchGroup> {
     const items = FIXED_DRAMAS.filter(

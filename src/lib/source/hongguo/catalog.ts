@@ -160,8 +160,10 @@ export async function browseCategory(
         }
       }
     }
-    const pagination = v.pagination as { totalPages?: number } | undefined;
-    return { items, genres, totalPages: pagination?.totalPages ?? 1 };
+    const pagination = v.pagination as { totalPages?: number | string } | undefined;
+    const rawTotal = Number(pagination?.totalPages);
+    const totalPages = Number.isFinite(rawTotal) && rawTotal >= 1 ? Math.floor(rawTotal) : 1;
+    return { items, genres, totalPages };
   });
 }
 
@@ -179,12 +181,14 @@ export async function browseBoard(
     const entry = Object.entries(pageData).find(
       ([k, v]) => k.startsWith("rank_") && Boolean((v?.content as { rankList?: unknown } | undefined)?.rankList),
     );
-    const content = entry?.[1]?.content as { rankList?: RawItem[]; pagination?: { totalPages?: number } } | undefined;
+    const content = entry?.[1]?.content as { rankList?: RawItem[]; pagination?: { totalPages?: number | string } } | undefined;
     if (!content) throw new Error("RANK_SCHEMA");
     const items = (content.rankList ?? [])
       .map(normalizeItem)
       .filter((x): x is SeriesSummary => x !== null);
-    return { items, totalPages: content.pagination?.totalPages ?? 1 };
+    const rawTotal = Number(content.pagination?.totalPages);
+    const totalPages = Number.isFinite(rawTotal) && rawTotal >= 1 ? Math.floor(rawTotal) : 1;
+    return { items, totalPages };
   });
 }
 
@@ -193,7 +197,7 @@ export async function catalog(opts: {
   category: string;
   page: number;
   genre?: string;
-}): Promise<{ items: SeriesSummary[]; hasMore: boolean; genres?: GenreOption[] }> {
+}): Promise<{ items: SeriesSummary[]; hasMore: boolean; totalPages: number; genres?: GenreOption[] }> {
   const asBoard = opts.category.startsWith("rank-") ? opts.category.replace(/^rank-/, "hot-") : opts.category;
   if (
     BOARDS.includes(opts.category as (typeof BOARDS)[number]) ||
@@ -201,8 +205,17 @@ export async function catalog(opts: {
     opts.category.startsWith("rank-")
   ) {
     const r = await browseBoard(asBoard, opts.page);
-    return { items: r.items, hasMore: opts.page < r.totalPages };
+    return {
+      items: r.items,
+      hasMore: r.items.length > 0 && opts.page < r.totalPages,
+      totalPages: r.totalPages,
+    };
   }
   const r = await browseCategory(opts.category, opts.page, opts.genre);
-  return { items: r.items, hasMore: opts.page < r.totalPages, genres: r.genres };
+  return {
+    items: r.items,
+    hasMore: r.items.length > 0 && opts.page < r.totalPages,
+    totalPages: r.totalPages,
+    genres: r.genres,
+  };
 }

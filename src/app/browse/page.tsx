@@ -18,6 +18,7 @@ import {
   type CatalogMeta,
 } from "@/lib/catalog-cache";
 import { pickDefaultChannel } from "@/lib/channel";
+import { calcVisiblePages } from "@/lib/pagination";
 import { buildBrowseQuery, parseBrowseParams, type BrowseParams } from "@/lib/url-params";
 import { CardGridSkeleton } from "@/components/skeletons";
 import type { CatalogResult, FilterOption, SeriesSummary } from "@/lib/source/types";
@@ -37,6 +38,7 @@ interface CatalogList {
   key: string;
   items: SeriesSummary[];
   hasMore: boolean;
+  totalPages?: number;
   failed?: boolean;
 }
 
@@ -181,7 +183,12 @@ function BrowseInner() {
     if (result?.key === listKey) return result;
     const hit = meta ? readCatalogList(listKey) : null;
     if (!hit) return null;
-    return { key: listKey, items: hit.entry.items, hasMore: hit.entry.hasMore };
+    return {
+      key: listKey,
+      items: hit.entry.items,
+      hasMore: hit.entry.hasMore,
+      totalPages: hit.entry.totalPages,
+    };
   }, [meta, listKey, result]);
 
   useEffect(() => {
@@ -207,7 +214,13 @@ function BrowseInner() {
         }
         // 后台 SWR 静默刷新失败或返回空时保留已有旧数据，避免把已展示列表闪空
         if (hit && (r.failed || r.items.length === 0)) return;
-        setResult({ key: listKey, items: r.items, hasMore: r.hasMore, failed: r.failed });
+        setResult({
+          key: listKey,
+          items: r.items,
+          hasMore: r.hasMore,
+          totalPages: r.totalPages,
+          failed: r.failed,
+        });
       })
       .catch(() => {
         if (stale || ctrl.signal.aborted || hit) return;
@@ -220,6 +233,7 @@ function BrowseInner() {
   }, [meta, activeSource, reqCategory, reqGenre, sortKey, page, listKey, dynamicKey, retryNonce]);
 
   const hasMore = activeData?.hasMore ?? false;
+  const totalPages = activeData?.totalPages;
   const loading = activeData === null;
 
   const list = useMemo(
@@ -251,7 +265,7 @@ function BrowseInner() {
   const goPage = (n: number) => {
     // 越界（<1）与同页直接忽略，不发非法请求
     if (n < 1 || n === page) return;
-    if (n > page && !hasMore) {
+    if (n > page && (!hasMore || (totalPages !== undefined && n > totalPages))) {
       toast("已经是最后一页");
       return;
     }
@@ -273,7 +287,7 @@ function BrowseInner() {
     </button>
   ));
 
-  const pages = page <= 2 ? [1, 2, 3] : [page - 1, page, page + 1];
+  const pages = calcVisiblePages({ page, hasMore, totalPages });
 
   return (
     <>
@@ -423,24 +437,33 @@ function BrowseInner() {
           ))}
         </div>
       )}
-      <div className="pgbar">
-        <button
-          className="pg"
-          onClick={() => goPage(page - 1)}
-          disabled={page <= 1}
-          style={page <= 1 ? { opacity: 0.4 } : undefined}
-        >
-          <Ic n="chevron-left" s={13} />
-        </button>
-        {pages.map((n) => (
-          <button key={n} className={"pg" + (page === n ? " on" : "")} onClick={() => goPage(n)}>
-            {n}
+      {!loading && (
+        <div className="pgbar">
+          <button
+            className="pg"
+            aria-label="上一页"
+            onClick={() => goPage(page - 1)}
+            disabled={page <= 1}
+            style={page <= 1 ? { opacity: 0.4 } : undefined}
+          >
+            <Ic n="chevron-left" s={13} />
           </button>
-        ))}
-        <button className="pg" onClick={() => goPage(page + 1)}>
-          <Ic n="chevron-right" s={13} />
-        </button>
-      </div>
+          {pages.map((n) => (
+            <button key={n} className={"pg" + (page === n ? " on" : "")} onClick={() => goPage(n)}>
+              {n}
+            </button>
+          ))}
+          <button
+            className="pg"
+            aria-label="下一页"
+            onClick={() => goPage(page + 1)}
+            disabled={!hasMore}
+            style={!hasMore ? { opacity: 0.4 } : undefined}
+          >
+            <Ic n="chevron-right" s={13} />
+          </button>
+        </div>
+      )}
     </>
   );
 }

@@ -98,9 +98,10 @@ class ReelshortAdapter implements SourceAdapter {
       { shouldCache: (list) => list.length > 0 },
     );
     const page = Math.max(1, opts.page);
+    const totalPages = Math.max(1, Math.ceil(all.length / PAGE_SIZE));
     const start = (page - 1) * PAGE_SIZE;
     const items = all.slice(start, start + PAGE_SIZE);
-    return { items, page, hasMore: start + PAGE_SIZE < all.length, source: this.id };
+    return { items, page, hasMore: start + PAGE_SIZE < all.length, totalPages, source: this.id };
   }
   async search(q: string): Promise<SearchGroup> {
     const data = await this.page(`/search?keywords=${encodeURIComponent(q)}`);
