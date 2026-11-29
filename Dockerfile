@@ -32,9 +32,15 @@ ENV NODE_ENV=production \
     HOSTNAME=0.0.0.0 \
     MINGDRAMA_DATA_DIR=/app/data
 
-# 先建非 root 用户与可写目录，避免后续对整个 /app 执行 chown -R 导致镜像层体积翻倍，
+# 升级 Debian 安全补丁、移除生产运行时无需的 npm/corepack/yarn（减体积并消除自带工具链 CVE），
+# 先建非 root 用户与可写目录，避免对整个 /app 执行 chown -R 导致镜像层体积翻倍，
 # 同时保证运行态应用代码归 root:root 只读，遵循最小权限原则。
-RUN groupadd -g 1001 mingdrama \
+RUN DEBIAN_FRONTEND=noninteractive apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* \
+       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg \
+    && groupadd -g 1001 mingdrama \
     && useradd -u 1001 -g mingdrama -m mingdrama \
     && mkdir -p /app/data /app/.next/cache \
     && chown -R mingdrama:mingdrama /app/data /app/.next/cache
