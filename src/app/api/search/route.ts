@@ -11,7 +11,6 @@ const querySchema = z.object({
 
 /**
  * 全站多来源并发搜索：逐源上屏，单源失败不影响其它源（design.md §5.4）。
- * App 搜索兜底与上新补搜在真实取源层内部完成（见 docs/source-spec.md）。
  */
 export const GET = withAuth(async ({ req }) => {
   const parsed = querySchema.safeParse(Object.fromEntries(req.nextUrl.searchParams));

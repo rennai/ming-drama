@@ -62,7 +62,7 @@ design-demos/
 /__vis__/
 /.smoke-live/
 
-# 可选外部挂载或本地调试用的签名服务目录（独立私有仓库维护，不入本公开库）
+# 可选外部挂载或本地调试用的扩展服务目录（不入本公开库）
 /sdk-signer/
 
 # 软解库 @libmedia/avplayer 原样摆放的那份（dev/build 时由 scripts/stage-soft-player.mjs 从依赖里拷过来；wasm 解码器是入库的）

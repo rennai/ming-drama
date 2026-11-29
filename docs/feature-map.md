@@ -9,7 +9,7 @@
 | # | 条目 | 实现位置 | 测试 | 桌面入口 | 移动入口 |
 |---|---|---|---|---|---|
 | H1 | 强制登录：未登录一切页面与接口拒绝 | src/proxy.ts（proxy 中间件）；src/lib/api.ts › withAuth | tests/e2e/security.spec.ts › 强制登录 › 未登录访问全部页面路由被重定向到登录页 / 未登录访问全部 /api/* 被拒 401 | 未登录访问任意页 307→/login | 同（响应式同路由） |
-| H2 | 服务器零视频流量：浏览器直连 CDN，服务器只取链发链 | src/app/api/series/[id]/link/route.ts（发链；加密档随地址附带 16 字节内容密钥，由浏览器本机解密 src/lib/media/cenc.ts）；src/app/api/media/proxy/route.ts（唯一字节转发口，白名单默认空） | tests/unit/cenc.test.ts(30)、cenc-ffmpeg.test.ts(3)、play-link.test.ts(6)；tests/e2e/security.spec.ts › 票据与公网校验 › …未登记域名不转发字节（404 PROXY_NOT_ALLOWED）；docs/live-smoke-report.md 取链直链 Range 探测 | 播放页/下载直接连 CDN | 同 |
+| H2 | 服务器零视频流量：浏览器直连 CDN，服务器只取链发链 | src/app/api/series/[id]/link/route.ts（发链；加密档随地址附带 16 字节内容密钥，由浏览器本机解密 src/lib/media/cenc.ts）；src/app/api/media/proxy/route.ts（唯一字节转发口，白名单默认空） | tests/unit/cenc.test.ts(30)、cenc-ffmpeg.test.ts(3)、play-link.test.ts(6)；tests/e2e/security.spec.ts › 票据与公网校验 › …未登记域名不转发字节（404 PROXY_NOT_ALLOWED） | 播放页/下载直接连 CDN | 同 |
 | H3 | 服务器轻状态：无服务端下载队列/合并/转码；SQLite 单文件 | src/lib/db/client.ts（better-sqlite3+Drizzle，单文件）；下载为浏览器逐集直连 | tests/unit/fixtures.test.ts；tests/e2e/security.spec.ts › argon2/隔离用例（库操作均同步轻量） | — | — |
 
 ## 二、功能点（design.md §5，57 条）
@@ -50,14 +50,14 @@
 | F-15 | 多来源并发搜索、逐源上屏、相关度排序、加载更多 | src/app/api/search/route.ts(Promise.allSettled)；src/app/search/page.tsx | tests/visual/visual.spec.ts › 交互态 search-results；36 默认态(search×3) | 侧栏「搜索」 | 底部 Tab「搜索」 |
 | F-16 | 搜索历史（点词回填、单条删除、清空）；联想词 | src/app/api/me/search-history/route.ts；src/app/search/page.tsx | tests/e2e/security.spec.ts › 隔离用例（搜索历史按用户隔离）；visual 交互态 search-suggest | 搜索页历史行 | 同 |
 | F-17 | 链接/ID 解析粘贴 | src/app/search/page.tsx › 粘贴链接或 ID 解析（Clipboard API→series_id 提取） | 手工验收（剪贴板权限浏览器侧）；入口在搜索默认页 | 搜索页「链接/ID」行 | 同 |
-| F-18 | App 搜索兜底与上新补搜（服务端） | src/lib/source/hongguo/index.ts › search 无结果兜底；src/lib/source/hongguo/app-line.ts › attemptAppSearch | docs/live-smoke-report.md（官网搜索通过；App 线受签名可重构性限制，见 decisions） | 服务端行为 | 同 |
+| F-18 | App 搜索兜底与上新补搜（服务端） | **不做（2026-11-29 随废弃 App 线路一并移出公开仓库，decisions #75；搜索由官网搜索 + 多内置/自定义来源并发承接）** | — | — | — |
 
 ### 5.5 剧集详情（6）
 
 | # | 功能点 | 实现位置 | 测试 | 桌面入口 | 移动入口 |
 |---|---|---|---|---|---|
 | F-19 | 元信息：封面/来源/集数/简介展开收起/完结状态/锁定集提示 | src/app/series/[id]/page.tsx；src/app/api/series/[id]/route.ts（来源按 ?source= 选：src/lib/source/index.ts › getAdapterFromQuery；页面跳转与请求经 src/lib/client.ts › withSource 带来源，routeId 还原剧号编码；规格 §10.3） | tests/visual/visual.spec.ts › 交互态 series-desc；36 默认态(series×3)；tests/e2e/browse.spec.ts › 详情接口按 ?source= 选来源；tests/unit/client-helpers.test.ts | 任意剧集卡片点击 | 同（mhero 大封面形态） |
-| F-20 | 公开数据只读展示（评分/点赞/首次公开；评分人数取回不展示） | src/app/api/series/[id]/route.ts(publicData)；src/lib/source/hongguo/series.ts › fetchPublicDetails；series 页 › dmeta | tests/unit/hongguo-public-data.test.ts(4)；docs/live-smoke-report.md › 剧集详情 | 详情页 dmeta | 同 |
+| F-20 | 公开数据只读展示（评分/点赞/首次公开；评分人数取回不展示） | src/app/api/series/[id]/route.ts(publicData)；src/lib/source/hongguo/series.ts › fetchPublicDetails；series 页 › dmeta | tests/unit/hongguo-public-data.test.ts(4) | 详情页 dmeta | 同 |
 | F-21 | 选集网格：锁定禁用/观看标记/手动选择模式（「选择」开关：点选单集、按住滑动画选段，再点一次清空） | src/components/cards.tsx › EpGrid/EpSelectBar | tests/visual/visual.spec.ts › 交互态 series-range | 详情 › 选集 | 同 |
 | F-22 | 立即播放/下载选中（选择模式勾选集后直接按所选清晰度逐集下载，无选集时提示） | series 页 › downloadSel；src/components/cards.tsx › EpSelectBar | tests/visual/visual.spec.ts › 36 默认态(series)；手工验收：勾选后直接发起 | 详情左列按钮(宽)/大按钮(窄) | mact 大按钮+清晰度 chips |
 | F-23 | 收藏（写服务端） | src/app/api/favorites/route.ts；series 页/播放页收藏按钮 | tests/e2e/security.spec.ts › 隔离用例；visual 交互态（收藏态在 play-locked 等截图可见） | 详情/播放页「收藏」 | 同 |
@@ -67,15 +67,15 @@
 
 | # | 功能点 | 实现位置 | 测试 | 桌面入口 | 移动入口 |
 |---|---|---|---|---|---|
-| F-25 | CDN 直连播放（无 Referer）、断点续播、自动连播跳锁定集；红果全剧集可播（完整分集表与播放模型取自签名库线路；取链顺序：签名库线路 → 官网直链 → 官网兜底 → 旧 App 链，加密流本机解密；官网页面只列公开的前几集时不标锁定，线路未安装时标明原因） | src/app/play/[seriesId]/[ep]/page.tsx(video referrerPolicy=no-referrer、断点 seek、ended→nextPlayable)；src/lib/media/use-play-source.ts（加密流本机解密、主地址慢换备用地址）；src/lib/source/hongguo/index.ts（分集编号、锁定判定、取链顺序、预先备编号表）、sdk-client.ts、sdk-model.ts；sdk-signer/（独立进程，取分集表与模型）；src/app/api/history/progress/route.ts | tests/unit/hongguo-play-chain.test.ts(26)；tests/unit/sdk-client.test.ts(12)；sdk-signer/test/protocol.test.ts(22)；docs/live-smoke-report.md「取链(签名库线路·非公开集)」通过 | 隐藏页 /play/[sid]/[ep] | 同（全屏沉浸形态） |
+| F-25 | CDN 直连播放（无 Referer）、断点续播、自动连播跳锁定集；红果取链顺序：可选外部签名服务（按 §12 协议外挂时）→ 官网直链 → 官网兜底，加密流本机解密；未挂载外部服务时官网不公开的集标明原因 | src/app/play/[seriesId]/[ep]/page.tsx(video referrerPolicy=no-referrer、断点 seek、ended→nextPlayable)；src/lib/media/use-play-source.ts（加密流本机解密、主地址慢换备用地址）；src/lib/source/hongguo/index.ts（分集编号、锁定判定、取链顺序、预先备编号表）、sdk-client.ts（MIT 通用子进程协议客户端）、sdk-model.ts；src/app/api/history/progress/route.ts | tests/unit/hongguo-play-chain.test.ts(26)；tests/unit/sdk-client.test.ts(12)；tests/unit/sdk-model.test.ts | 隐藏页 /play/[sid]/[ep] | 同（全屏沉浸形态） |
 | F-26 | 清晰度：auto 逐档回退/720P/1080P/老电脑 H.264；带密钥的加密档照常可选，没密钥的加密档与 ByteVC2 跳过 | src/lib/quality.ts(selectVariant)；src/lib/play-link.ts（取链接口选档）；play 页清晰度面板 | tests/unit/quality.test.ts(8 用例)；tests/unit/play-link.test.ts(6)；tests/unit/hongguo-play-chain.test.ts(26)；visual 交互态 play-quality | 播放页「自动」按钮 | 窄屏右列「自动」 |
 | F-27 | 控制：进度条/倍速/音量/静音/全屏/双击全屏/画中画/自动隐藏 | play 页 svbar/pvfoot/pvrail + 视频事件 | tests/visual/visual.spec.ts › 36 默认态(play@390 PASS, 交互态 play-sheet/speed) | 宽屏 svbar 常驻 | 窄屏点按显隐 |
 | F-28 | 快捷键（空格/方向键/S/D/F/P，可改键）；长按 2 倍速 | play 页 onKey(prefs.shortcuts 可改)；onDown/onUp 长按计时 | tests/visual/visual.spec.ts › 36 默认态(play)；设置页「快捷键自定义」抽屉 | 键盘直接可用 | 触屏长按 |
 | F-30 | 画质增强 | **不做（2026-11-28 用户决定删除，decisions #68；原死组件 `src/components/video-enhancement.tsx` 已移除）** | — | — | — |
 | F-31 | 解码：原生优先，浏览器原生解不了 HEVC 时自动软解（@libmedia/avplayer：库原样摆放为静态资源、运行时加载，wasm 解码器自托管；库与解码器走带内容指纹的地址、永久缓存，只在第一次或更新后下载）；原生播放失败自动改走软解；ByteVC2 无方案明确提示 | src/lib/media/hevc.ts（判定）、soft-player.ts（库 → 播放控制面）、media-controls.ts；play 页（mediaRef 控制面、soft 状态机、失败浮层「重试播放」）；scripts/stage-soft-player.mjs、soft-player-revision.mjs（内容指纹、稳定入口）；next.config.ts（重写规则与永久缓存头）；src/proxy.ts（/software/ 放行）；public/software/avplayer（解码器 + NOTICE.txt） | tests/unit/hevc.test.ts(4)、soft-player.test.ts(12)、soft-player-revision.test.ts(5)；tests/e2e/security.spec.ts › 软解库与解码器是公开静态资源；tests/unit/quality.test.ts › 仅剩 bytevc2 无可播源；手工验收：无原生 HEVC 的 Chromium 走软解播放/续播/跳转/倍速（2026-11-26）；visual 交互态 play-locked | 播放页失败浮层 | 同 |
-| F-32 | 预热下一集（preload） | play 页 preload effect（提前取链）；顶栏开关 | tests/visual/visual.spec.ts › 36 默认态(play@1280 宽屏 svtop 开关) | svtop「预热下一集」 | pvtop「连播」同排 |
+| F-32 | 预热下一集（preload，与自动连播常驻默认开启，decisions #61） | play 页 preload effect（提前取链 + 后台预解密单槽缓存） | tests/unit/use-play-source.test.ts；tests/visual/visual.spec.ts › 36 默认态(play) | 自动生效（无开关） | 同 |
 | F-33 | 播放失败恢复：重试取链/降清晰度/重试解密/重试软解；取链、解密、软解失败都在画面里说明原因 | play 页 playfail 浮层（按失败类型给出「重试取链 / 重试解密 / 重试播放」）+ onError 自动切软解 | tests/visual/visual.spec.ts › 交互态 play-locked(失败浮层一致) | 失败浮层按钮 | 同 |
-| F-34 | 顶栏开关：自动连播、预热下一集 | play 页 svtop/pvtop spill 开关 | tests/visual/visual.spec.ts › 36 默认态(play@1280) | svtop 两枚开关 | pvtop「连播」 |
+| F-34 | 顶栏自动连播/预热开关 | **不做（2026-11-28 简化为常驻默认开启并移除顶栏开关，decisions #61）** | — | — | — |
 
 ### 5.7 历史播放（7）
 
@@ -94,16 +94,16 @@
 | # | 功能点 | 实现位置 | 测试 | 桌面入口 | 移动入口 |
 |---|---|---|---|---|---|
 | F-42 | 收藏列表（取消收藏、播放、移除） | src/app/api/favorites/route.ts；src/app/favorites/page.tsx | tests/e2e/security.spec.ts › 隔离用例；visual 36 默认态(favorites@390 PASS) | 侧栏「收藏与上新」 | 「我的」→「收藏与上新」 |
-| F-43 | 上新日历（按月/按日分组/待提供区/收录统计） | src/app/api/favorites/calendar/route.ts；favorites 页日历区 | tests/visual/visual.spec.ts › 36 默认态(favorites)；docs/live-smoke-report.md(公开日期来自上游) | 收藏页日历区 | 同 |
+| F-43 | 上新日历（按月/按日分组/待提供区/收录统计） | src/app/api/favorites/calendar/route.ts；favorites 页日历区 | tests/visual/visual.spec.ts › 36 默认态(favorites) | 收藏页日历区 | 同 |
 | F-44 | 收藏数据写自详情/播放页；首次公开日期来自公开数据 | favorites POST（按 body.source 选来源回填 releaseDates）；favorites/calendar（按各条收藏的来源） | tests/e2e/security.spec.ts › 隔离用例；手工验收：收藏后日历出现 | 详情「收藏」 | 同 |
 
 ### 5.9 下载（5）
 
 | # | 功能点 | 实现位置 | 测试 | 桌面入口 | 移动入口 |
 |---|---|---|---|---|---|
-| F-45 | 下载触发（选中/本集/后5/后10/至末集）→服务端取链→浏览器逐集下载 | src/app/api/series/[id]/download/route.ts；series 页下载抽屉 | tests/e2e/security.spec.ts › 隔离用例（下载记录按用户）；手工验收：多集发起 | 详情「下载选中」抽屉 | 同 |
-| F-46 | 清晰度选择；明文档与带密钥的加密档都可下载（加密的先在本机解密再保存，主地址慢换备用地址）；ByteVC2 档不可下载并提示 | download route(公网校验+fixtures ByteVC2 提示；随下载项返回 key/backupUrl)；downloadLinks(ok=false reason)；src/lib/media/save.ts（播放页与详情页共用的保存） | tests/unit/media-save.test.ts(4)；tests/unit/hongguo-play-chain.test.ts › 下载项带密钥；手工验收：浏览器批量下载 10 集、ffmpeg 逐个校验（2026-11-26）； tests/unit/fixtures.test.ts › 锁定集不可播；下载历史页失败原因展示 | 下载抽屉清晰度 chips | 同 |
-| F-47 | 文件命名：服务端按模板生成（剧名/集/标题变量） | src/lib/filename.ts(renderFileName)；download route | tests/unit/sm3-filename.test.ts › 模板 2 用例 | 个人设置模板 + 下载抽屉 | 同 |
+| F-45 | 下载触发（详情页选择模式勾选集直接发起 / 播放页本集下载）→服务端取链→浏览器逐集下载 | src/app/api/series/[id]/download/route.ts；series 页直接发起（已删下载抽屉，decisions #56） | tests/e2e/security.spec.ts › 隔离用例（下载记录按用户）；手工验收：多集发起 | 详情「下载选中」 | 同 |
+| F-46 | 清晰度选择；明文档与带密钥的加密档都可下载（加密的先在本机解密再保存，主地址慢换备用地址）；ByteVC2 档不可下载并提示 | download route(公网校验+fixtures ByteVC2 提示；随下载项返回 key/backupUrl)；downloadLinks(ok=false reason)；src/lib/media/save.ts（播放页与详情页共用的保存） | tests/unit/media-save.test.ts(4)；tests/unit/hongguo-play-chain.test.ts › 下载项带密钥；tests/unit/fixtures.test.ts › 锁定集不可播；下载历史页失败原因展示 | 详情操作区清晰度 chips | 同 |
+| F-47 | 文件命名：服务端按模板生成（剧名/集/标题变量） | src/lib/filename.ts(renderFileName)；download route | tests/unit/filename.test.ts › 模板 2 用例 | 个人设置模板 + 详情操作区 | 同 |
 | F-48 | 整剧资料文件 | **不做（2026-11-28 用户决定删除，decisions #64；原接口与按钮已移除）** | — | — | — |
 | F-49 | 下载历史页（每笔取链/发起记录、按剧筛选、可清除；无队列/暂停/重试） | src/app/api/downloads/route.ts；src/app/downloads/page.tsx | tests/e2e/security.spec.ts › 隔离用例；visual 36 默认态(downloads) | 侧栏「下载历史」 | 「我的」→「下载历史」 |
 
@@ -113,7 +113,7 @@
 |---|---|---|---|---|---|
 | F-50 | 外观：主题(跟随/浅/深)（语言切换与海报大小已于 2026-11-28 删除，decisions #68） | src/components/providers.tsx(theme 应用)+settings 页；主题令牌组深色为基线、浅色经 html.theme-light 统一翻转（decisions #57） | tests/visual/visual.spec.ts › 交互态 settings-theme-chip；手工验收：主题切换即时生效 | 侧栏「个人设置」 | 「我的」→「个人设置」 |
 | F-51 | 播放：默认清晰度/倍速步长/快捷键自定义 | src/app/api/me/prefs/route.ts；settings 页播放面板；play 页面板 | tests/visual/visual.spec.ts › 36 默认态(settings)；手工验收：改默认清晰度后新取链生效 | 设置 › 播放 | 同 |
-| F-52 | 下载：文件命名模板 | settings 页下载面板 → prefs.downloadTemplate | tests/unit/sm3-filename.test.ts | 设置 › 下载 | 同 |
+| F-52 | 下载：文件命名模板 | settings 页下载面板 → prefs.downloadTemplate | tests/unit/filename.test.ts | 设置 › 下载 | 同 |
 | F-53 | 账号：修改昵称/密码、登出所有设备 | src/app/api/me/{profile,password}/route.ts；settings 账号面板 | tests/e2e/security.spec.ts › 会话失效(登出相关)；手工验收 | 设置 › 账号 | 同 |
 | F-54 | 通知：新集提醒开关 | settings 通知面板 → prefs.notifyNewEp；history 页读取 | tests/visual/visual.spec.ts › 36 默认态(settings) | 设置 › 通知 | 同 |
 
@@ -204,16 +204,13 @@
 ### /play/[sid]/[ep]（播放，隐藏页）
 | 控件 | 行为 | 测试 |
 |---|---|---|
-| 返回（pvtop/svtop） | 回详情 | visual play@390 PASS |
-| 连播/自动连播开关 | 自动连播 | visual play@1280 |
-| 预热下一集开关 | 预取 | visual play@1280 |
-| 右列：收藏/下载/选集/倍速/清晰度 | 各面板 | visual 交互态 play-sheet/speed/quality |
-| 进度条（可点跳转）+时间 | seek | visual play@390 PASS（静态 53% 一致） |
-| 宽屏 svbar：播放/下一集/音量/PiP/全屏 | 控制 | visual play@1280 |
-| 选集面板（egrid 锁定禁用+收起） | 切集 | visual 交互态 play-sheet |
+| 返回（pvtop/svtop） | 回详情或来源页 | visual play@390 PASS |
+| 右列：收藏/下载/选集/倍速（循环切换）/清晰度（循环切换） | 即时操作或选集面板 | visual 交互态 play-sheet/speed/quality |
+| 进度条（可拖拽）+时间 | seek | visual play@390 PASS |
+| 宽屏 svbar：播放/上一集/下一集/倍速/清晰度/音量/PiP/全屏 | 控制 | visual play@1280 |
+| 选集面板（egrid 锁定禁用+按 50 集分段+收起） | 切集 | visual 交互态 play-sheet |
 | 失败浮层：重试取链/返回详情 | 恢复 | visual 交互态 play-locked |
-| playinfo 操作行（收藏/下载选中/剧集详情） | 宽屏 | visual play@1280 |
-| ★ 清晰度面板画质增强开关 | WebGL 增强 | 手工验收 |
+| playinfo 操作行（收藏/下载本集/剧集详情） | 宽屏 | visual play@1280 |
 | 长按画面 2 倍速 / 双击暂停 / 纵滑切集（窄屏） | 手势 | 手工验收 |
 
 ### /history（历史播放）
@@ -242,7 +239,7 @@
 ### /settings（个人设置）
 | 控件 | 行为 | 测试 |
 |---|---|---|
-| 主题/语言/海报大小 chips | 外观即时生效 | visual 交互态 settings-theme-chip |
+| 主题 chips（跟随系统/浅/深） | 外观即时生效 | visual 交互态 settings-theme-chip |
 | 默认清晰度/倍速步长 chips | 播放偏好 | visual settings@390 |
 | ★ 快捷键自定义抽屉 | 改键持久化 | 手工验收 |
 | 文件命名模板输入 | 模板保存 | unit 模板用例 |
@@ -285,4 +282,4 @@
 | 海报大小、语言切换与画质增强（F-30/F-50 部分） | 2026-11-28 用户决定删除（decisions #68）；design.md §5.6、§5.10、§8。原空壳 `posterSize`、半成品 `lang`/`EN_DICT`、未引用组件 `video-enhancement.tsx`、孤儿偏好字段 `autoNext`/`preloadNext` 及 5 个未用生产依赖一并移除 |
 | 站内发表评论 | design.md §8 范围外「站内发表评论（二期再议）」；评论输入框已随评论功能一并删除，不再保留外观 |
 | Service Worker/离线/Push | design.md §5.12「明确不做」 |
-| 付费/广告/UGC/服务端转码队列等 | design.md §8 范围外；migration.md §13 不迁移清单 |
+| 付费/广告/UGC/服务端转码队列等 | design.md §8 范围外 |

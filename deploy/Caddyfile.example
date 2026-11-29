@@ -1,10 +1,13 @@
 # Caddy 自动 HTTPS 反向代理示例（生产强烈推荐）
-# 用法：将域名改为你的实际域名，确保 DNS A 记录指向 VPS 且开放 80/443 端口。
+# 用法：将域名改为你的实际域名，确保 DNS A 记录指向服务器且开放 80/443 端口。
 # 启用 HTTPS 后，浏览器处于安全上下文：
 #   1. 会话 Cookie 与登录密码全程 TLS 加密；
 #   2. 加密视频流原生走硬件加速 WebCrypto（crypto.subtle），无需降级纯 JS 解密。
+# 注意：切勿覆盖应用下发的 Referrer-Policy: no-referrer 响应头，否则直连视频 CDN 会报 403。
 
 drama.example.com {
 	encode zstd gzip
-	reverse_proxy 127.0.0.1:3000
+	reverse_proxy 127.0.0.1:3000 {
+		header_down Set-Cookie "(?i)(mingdrama\.session_token=[^;]+)" "$1; Secure"
+	}
 }

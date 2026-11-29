@@ -1,17 +1,15 @@
 # 红果取源层行为规格 — docs/source-spec.md
 
-本文是本仓库对第三方源仓库（hongguo-drama，GPL-3.0）**取源层行为**的独立规格记录，用于 MIT 许可下的按行为重写。全文为自己的语言与组织，不含任何源代码；协议常量是客观事实。实测时间：2026-11-21（源仓库记录）与 2026-11-23（本机实测，见 docs/live-smoke-report.md）。
+本文是本仓库红果及其他内置来源**取源层行为**的独立规格记录，用于 MIT 许可下的接口设计与行为约束说明。全文不含第三方源代码。
 
 ## 0. 总览
 
-红果内容有两条取数线路、两条取链线路：
+本公开仓库的红果适配器采用「官网公开线路 + 可选外部子进程扩展」两层设计：
 
-| 线路 | 认证 | 用途 |
+| 线路 | 认证与实现边界 | 用途 |
 |---|---|---|
-| 官网线（hongguoduanju.com） | 无需签名，普通浏览器请求 | 目录/榜单/题材/翻页、搜索、分集列表、详情/评分、公开直链（单档 360P H.264） |
-| App 线（fqnovel.com 域） | 匿名设备注册 + 多头签名 | 多档画质取链、App 目录线、App 搜索、上新补搜 |
-
-协议常量：App 侧 `aid=8662`、`app_name=novelread`、包名 `com.phoenix.read`；各线路伪装不同的客户端版本号（如目录 7.3.5.32、搜索 7.2.2.32、播放 7.4.3.32）与机型档案。
+| 官网公开线（`hongguoduanju.com`） | 无需签名，普通浏览器请求（内置） | 目录/榜单/题材/翻页、搜索、公开分集列表、详情/评分、公开集直链（单档 360P H.264） |
+| 外部签名服务线（可选扩展） | 经 `MINGDRAMA_SDK_SIGNER` 挂接的外部子进程（**不内置于本公开仓库**，见 §12） | 完整分集编号表与多档画质模型 |
 
 ## 1. 官网目录与榜单（对应 catalog.js）
 
@@ -33,100 +31,56 @@ GET `https://hongguoduanju.com/api/search/result?aid=8662&query={关键词}&page
 
 响应 `searchList[]`，条目 `video_data{series_id, series_title, series_intro, episode_cnt, series_status, …}`（早期条目可能把标题放在外层 `name`/`series_title`，需逐字段回退）。输出总数/总页数。错误分类：HTTP 429=频繁、5xx=暂不可用、超时=timeout；空响应或返回 HTML 视为风控（本站如实标注，不重试风暴——重试 ≤1 次、退避 400ms 起）。
 
-## 3. App 目录线（对应 hongguo-app-catalog.js）
+## 3. 搜索调度
 
-为 App 私有接口：host `api5-normal-sinfonlineb.fqnovel.com`（443、https）。分类用 `POST /reading/distribution/category/landpage/v/`（body 含 `filter_ids`、`limit:15`、`offset`、`select_items{genre[],sort:['hot_score'],…}`、`req_type`（首页 default/后续 only_content）、`client_req_type:3`）；榜单用 `GET /reading/bookapi/bookmall/cell/change/v`（query 含 `tab_type`（首页 26/后续 18）、`limit:20`、`cell_id`、`gender:2`、`offset`、`session_id` 等）。
+并发搜索由官网搜索 + 其余已启用内置/自定义来源并发执行，按最快返回逐源上屏（design.md §5.4）。
 
-分类常量映射：真人 `(default, short_play)`、漫剧 `(comic_series, comic_series)`、AI `(ai_series, ai_series)`；榜单映射：总榜 `(all, ranklist_hot_play_sc)`、真人 `(human, human_hot_play)`、漫剧 `(comic_series_rank, comic_series_hot_play)`、AI `(ai_playlet, ai_playlet_hot_play)`。
-
-响应：分类取 `payload.data.video_data[]`；榜单取 `payload.data.cell_view.cell_data[].video_data[]`。翻页靠会话游标（每页返回 `has_more`/`next_offset`/`session_id`，按 scope 缓存 ≤32 份、TTL 120 秒、每会话 8 页）。条目过滤 `content_type`：真人 [1]、漫剧/AI [1004]。请求必须带签名头族（见 §7），单请求超时 4 秒，错误折叠为 `APP_*` 码。
-
-## 4. 官网搜索 vs App 搜索 vs 上新补搜
-
-- **App 搜索**（hongguo-app-search.js）：GET `https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v`，query 在 7.2.2.32 档案上加 `query`、`count:20`、`tab_type:11`、`use_correct:true`、`user_is_login:0`、可选 `search_id/passback`（第 2 页起必带其一）与 `offset`。响应在 `search_tabs` 里取 `tab_type===11` 的 tab，逐单元格取首个带合法 `video_data` 的项（头部/联想无 video_data，跳过）。无总数，游标翻页，预算 8 秒，需签名 + 设备身份。
-- **上新补搜**（hongguo-app-new.js）：官网索引滞后时，用分类接口按"上线时间倒序 + 近 7 天（`online_time:['days_7']`）"拉新剧，真人 `(default,short_play)` 与 AI `(ai_series,ai_series)` 两组并行（`Promise.allSettled`，允许部分失败，partial 不缓存）。标题归一匹配（NFKC、去空白标点；相等 0 分 / 包含 1 分 / 反向包含 2 分），带"今日上新"标签者优先，最多 20 条。
-
-**本站调度**（自己的决策，按 design.md §5.4）：并发搜索=官网搜索 + 已启用源的搜索逐源上屏；官网搜索无结果时自动做 App 搜索兜底 + 上新补搜，标记"补搜"来源。
-
-## 5. 分集列表（对应 hongguo.js fetchEpisodeListFromWeb）
+## 5. 分集列表
 
 并行竞速两个官网页：`/player/{sid}` 与 `/detail?series_id={sid}`（首轮短超时，数百毫秒后对冲重试）。解析 `_ROUTER_DATA`：
 
-- 播放页：`loaderData` 里键名匹配 `player_(series_id)/page` 的项 → `seriesDetail.vid_list[]`（2026-11 实测为 vid 字符串数组，按集序排列），`series_episode_info` 给总集数与状态，`tags[]`、`episode_right_text` 可用。
-- 旧结构回退：`vid_list[]` 为对象数组时取 `vid/vid_index`；`accessible_episode_cnt` 只是「官网网页源提供前 N 集」的信息位（上游 8.2 同款 `web_available`，Player 页亦以此文案提示），不决定可播性。
-
-失败回退 App 旧接口 `POST /novel/player/multi_video_detail/preload/v1`（body `{biz_param, dr_scene:'preload', series_id}`，7.1.5.32 固定 query 档案），最多 3 次、线性退避。结果缓存 60 秒。分集条目输出：`vid`、序号、标题（"第 N 集"）、是否锁定（**仅 vid_list 里无 vid 的未更新/缺集**）。`accessible_episode_cnt` 之外的集不标锁定——上游全部集默认可选，网页源未提供的集由取链链路自动尝试 App 片源（2026-11-25 修正：此前误把超过 `accessible_episode_cnt` 的集标锁定，导致 6+ 集在 UI 全灰、取链被短路）。
+- 播放页：`loaderData` 里键名匹配 `player_(series_id)/page` 的项 → `seriesDetail.vid_list[]`（按集序排列），`series_episode_info` 给总集数与状态，`tags[]`、`episode_right_text` 可用。
+- 旧结构回退：`vid_list[]` 为对象数组时取 `vid/vid_index`；`accessible_episode_cnt` 标识官网网页源提供的公开集数，不直接等同于全剧未更新。结果缓存 60 秒。
 
 **2026-11-27 起官网页面只给公开的前几集**（上游项目同日的议题 #217 记录了同一变化；此前页面给的是全量纯数字编号）：
 
 - `/player/{sid}` 与 `/detail?series_id={sid}` 的 `seriesDetail.vid_list` 只剩官网匿名可看的前几集——桌面 UA 5 个，不带 UA 或移动 UA 3 个，`accessible_episode_cnt` 等于其个数；编号换成混淆串 `v1_` 加 base64url 字符（样本 `v1_ip5p0TEniojr9AzEFniQNS7xYUI`）。`episode_cnt`、`series_episode_info.episode_total_cnt` 仍是完整集数。换 Cookie、Referer、语言，或地址里带不带 vid，结果都一样——不是针对单个访客的限流，而是页面本身变了。
-- **两套编号各管各的线路**。官网线路只用页面给的编号（混淆串或纯数字）：`/player/{sid}/{编号}`、公开兜底接口的 `item_id` 都认它。App 接口只认纯数字编号。页面给的编号全是纯数字时（旧形状）两套是同一份；出现混淆串时，完整的纯数字编号表向签名库线路要（§12.8「取分集表」）。拿纯数字编号去访问非公开集的官网播放页是 404，所以官网线路不会拿到那种编号。
-- **锁定判定**：页面列出的集照旧可点。页面没列出、但不超过「已更新集数」的集：签名库线路启用时不标锁定（点播时再向它要这一集的编号），未启用时标锁定并注明「官网只公开前 N 集，其余集要靠『官方签名库执行』线路（未安装）」。超过已更新集数的集照旧是未更新。**分集列表不等签名库线路**——详情接口还有更新检查、随机推荐、续剧这些不看分集的调用方，列表的响应时间与改动前一样。
-- **点播**（§12.10）：先按签名库线路取模型，再按官网线路。页面没给出编号、签名库线路又没取到编号表的集判为不可播，原因写明是线路的问题及其失败原因，不说成「未更新」。
+- **两套编号各管各的线路**。官网线路只用页面给的编号（混淆串或纯数字）：`/player/{sid}/{编号}`、公开兜底接口的 `item_id` 都认它。外部扩展接口只认纯数字编号。页面给的编号全是纯数字时（旧形状）两套是同一份；出现混淆串时，完整的纯数字编号表向可选外部签名服务要（见 §12）。拿纯数字编号去访问非公开集的官网播放页是 404，所以官网线路不会拿到那种编号。
+- **锁定判定**：页面列出的集照旧可点。页面没列出、但不超过「已更新集数」的集：外部签名服务启用时不标锁定（点播时再向它要这一集的编号），未启用时标锁定并注明未配置外部扩展线路。超过已更新集数的集照旧是未更新。**分集列表不等外部签名服务**——详情接口还有更新检查、续剧这些不看分集的调用方，列表响应时间不受影响。
+- **点播**（§12.2）：先按外部签名服务线路（启用时）取模型，再按官网线路。页面没给出编号、外部服务又没取到编号表的集判为不可播，原因写明是线路的问题及其失败原因，不说成「未更新」。
 - **预先准备**：详情接口返回后，取源层在后台把这部剧的完整编号表备好（不等待、失败不算数）。签名服务闲置后要冷启动，冷启动时取一次编号表约 4 秒；提前备好后，用户从剧集页点播的首次起播约 2.3 秒（不备好是 8 秒多；2026-11-27 独立部署方式实测）。
 
-## 6. 两条取链线路
+## 6. 取链线路
 
-### 6.1 官网直链线（fetchPlayUrlFromWeb）
+取链顺序：**可选外部签名服务（启用时，§12）→ 官网直链（§6.1）→ 官网公开兜底（§6.1-兜底）**。
 
-入口页 `https://hongguoduanju.com/player/{sid}/{vid}`（4 秒超时）。校验：loader 数据剧号/集号一致、`publicVideoSeo.available===true` 且 itemId/seriesId 匹配；`protectedPlayback===true` 时该集属"登录后可看"内容，匿名链仅当页面 `application/ld+json` 的 `VideoObject.contentUrl` 存在时可用（2026-11 实测：首集始终给出 `https://hongguoduanju.com/video/public/{vid}/360p.mp4` 匿名试看流；后续集该链存在性按集实测，被拒时如实标注）。`contentUrl` 反转义 `\u002F`、`\u0026`，剥 URL 中 `Range` 参数，公网校验后返回单条明文 MP4（无清晰度选择）。实测该链 **无 Referer 也放行**（206、Range 支持）。
+### 6.1 官网直链线（fetchWebPlayUrl）
 
-**受保护播放时这条地址只是试看流，本站不拿它当整集**（2026-11-27 实测并修正）：页面标了 `protectedPlayback===true` 时，`contentUrl` 指向的文件只有约 10 秒——《穿越八零，我把娘俩宠成宝》第 1 集是 739KB、时长 10.08 秒，而整集 96.9 秒、6.4MB。这种情况跳过本线路，走 §6.1-兜底；兜底也拿不到时在失败原因里如实写「只有试看流」，不拿试看流凑数。页面没标受保护播放时 `contentUrl` 就是整集，照常采用。页面给的编号可能是混淆串（§5），`/player/{sid}/{编号}` 照常可访问。
+入口页 `https://hongguoduanju.com/player/{sid}/{vid}`（4 秒超时）。校验：loader 数据剧号/集号一致、`publicVideoSeo.available===true` 且 itemId/seriesId 匹配；`protectedPlayback===true` 时该集属受保护内容，`contentUrl` 指向的往往仅为约 10 秒试看流，本站不将其作为整集使用，直接跳过本线路改走 §6.1-兜底。未标受保护播放时，对 `application/ld+json` 的 `VideoObject.contentUrl` 做反转义与公网校验后返回单条明文 360P H.264 MP4（无 Referer 放行、支持 Range）。
 
-### 6.1-兜底 官网公开兜底接口（fallback-play-info；2026-11-24 上游新增，本仓库已按行为迁移）
+### 6.1-兜底 官网公开兜底接口（fallback-play-info）
 
-App 播放模型全链路返回 200/0 字节（风控空响应）时，官网网页播放器仍可经此接口获取**当前公开分集的完整 360p MP4**（不是 SEO 页的 10 秒预览）：
+官网网页播放器经此接口获取**当前公开分集的完整 360p MP4**：
 
-- `POST https://hongguoduanju.com/api/video/protected/fallback-play-info`，body `{"item_id":"<vid>"}`（`item_id` 用官网页面给的编号；2026-11-27 起是 `v1_` 开头的混淆串，接口照常返回整集地址）；头 `User-Agent:WEB_UA`、`Accept/Content-Type: application/json`、`Referer: https://hongguoduanju.com/`；超时 6 秒；响应体上限 64KB。
-- 成功条件：HTTP 200 且 `base_resp.StatusCode`（或 `base_resp.code`）=== 0；`main_url` 必须为 https、无 userinfo、主机后缀 `qznovelvod|fqnovelvod|douyinvod.com`；`url_expire`（秒）未过期（留 5 秒余量）。
-- 返回映射：360p / h264 / source=web（`spadeA`/`contentKey` 为 null，明文直链）。
-- 失败语义：`error: public_fallback_unavailable` → `PUBLIC_ACCESS_LIMITED`（**官网公开片源不提供本集**）→ 本线路失败记录原因，继续 App 签名链（对齐上游 fetchPlayUrlFresh：任何线路失败只进 sources 记录、继续下一条，全部失败才判不可播，此时提示含「需在官方 App 观看」；2026-11-25 修正：此前误按「终止整条回退链」实现，App 线从未被尝试）；其余失败（HTTP_4xx/超时/校验不过）→ 继续后续线路。
+- `POST https://hongguoduanju.com/api/video/protected/fallback-play-info`，body `{"item_id":"<vid>"}`（`item_id` 使用官网页面给出的编号）；头 `User-Agent:WEB_UA`、`Accept/Content-Type: application/json`、`Referer: https://hongguoduanju.com/`；超时 6 秒；响应体上限 64KB。
+- 成功条件：HTTP 200 且 `base_resp.StatusCode`（或 `base_resp.code`）=== 0；`main_url` 必须为 HTTPS、无 userinfo、主机后缀符合 CDN 白名单（`qznovelvod.com` / `fqnovelvod.com` / `douyinvod.com`）；`url_expire`（秒）未过期（留 5 秒余量）。
+- 返回映射：360p / h264（明文直链）。
+- 失败语义：`error: public_fallback_unavailable` 表示官网公开片源不提供本集；全部可用线路均失败时判为不可播并如实返回各线路原因。
 
-### 6.2 App 签名链（fetchAppPlayUrl，多档画质）
+### 6.3 画质档位与编码取舍
 
-唯一的多档画质线路。流程：
-
-1. **匿名设备注册**（playback-device.js）：`POST https://log5-applog-lf.fqnovel.com/service/2/device_register/?tt_data=a&…`。请求体为固定设备档案 JSON（`display_name:红果免费短剧`、`aid:8662`、`update_version_code:73932` 等）gzip 后，与 `sha512(gzip)` 拼接，用 `sha512(sha512(随机32字节)+KDF_SALT)` 派生的 AES-128-CBC key/IV 加密，报文 = hex 前缀 `746305100000` + 随机字节 + 密文。响应取 `device_id`（或 `device_id_str`）与 `install_id`，须为 1–30 位非全零数字。预算 8 秒，失败 10 秒冷却；搜索/目录共享进程内单例身份，播放线每次一次性注册（防关联）。
-2. **多路由请求**（2026-11-24 上游 8.2 状态，按序尝试，任一路由成功即返回；空响应=风控，继续下一路由；总预算 12 秒）：
-   - **preload（首选，8.x 起）**：`POST https://reading.snssdk.com/novel/player/multi_video_model/preload/v1?{query}`。query：`aid:8662`、`app_name:novelread`、`version_code/update_version_code/manifest_version_code:74532`、`version_name:7.4.5.32`、`channel:update_64`、`device_type:25053RT47C`、`device_brand:Redmi`、`os_version:16`、`os_api:36`、`ac:wifi`、`language:zh`、`host_abi:arm64-v8a`、`iid/cdid/device_id`。body gzip：`biz_param{device_level:2, disable_digg_stat:false, disable_video_relate_book:false, need_all_video_definition:true, need_mp4_align:false, use_os_player:false, use_server_dns:false, video_platform:1024}`、`mixed_video_id_map{'1004':[vid]}`、`dr_scene:'preload'`。头：`User-Agent: okhttp/4.12.0`、`Accept: application/json`、`Content-Type: application/json; charset=utf-8`、`Content-Encoding: gzip` + 播放器家族签名（含 `x-ss-stub`）。
-   - **video_tab**：`GET https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/?{query}`。query 同 74332 族 + `video_id`、`video_id_type:0`、`device_level:1`、`need_all_video_definition:1`、`need_mp4_align:0`、`use_os_player:0`、`video_platform:1024`、`source:0`、`from_video_id:`（空）。**GET 无 body → 播放器家族签名不含 `x-ss-stub`**；`User-Agent` 为 version_code `73932` 形态、`Accept: application/json`。该端点属播放器签名家族：通用 Argus/Ladon 签名会被空 body 拒绝（7.7 恢复的正确姿势）。
-   - **player/v1（B/A 双域名）**：`POST https://api5-normal-sinfonline{b,a}.fqnovel.com/novel/player/multi_video_model/player/v1?{query}`，body gzip：`biz_param{device_level:3, need_all_video_definition:true, …}`、`mixed_video_id_map{'1004':[vid]}`、`dr_scene:'player'`；query 含 `vid`、`ts`、`_rticket`（74332 族）。
-   - 全局节奏：播放/预取/下载共享一个节奏队列（相邻请求 ≥1 秒，含设备注册）；403/429 触发熔断。设备身份进程内复用（8.x「会话复用」语义），失败 10 秒冷却。
-3. **响应映射（全部路由通用封套）**：`code===0` 且 `data['1004'][vid].video_model`（JSON 字符串）→ `video_list{}`，每档位字段 `main_url`、`backup_url[]`、`codec_type`、`quality_desc|vheight`、`vwidth/vheight`、`encrypt_info.encrypt`、`encrypt_info.spade_a`、`key_seed`。`code!==0` 该路由记失败并继续下一路由。
-4. **加密处理**：`key_seed` 存在时逐 URL 走 spade 解密（密钥派生：双层 sha512 KDF 取前 32 字节为 AES-128-CBC key/IV，报文头校验 `0xa8 0x01 0x00`）；`spade_a` 派生内容密钥（自定义 base64 归一、前 3 字节异或推长、种子 85/246 交替变换，还原 16 字节 AES key，即 CENC 解密 key）。下载侧用内容密钥做 CENC AES-CTR 解密；浏览器不解密（本站不给浏览器加密流）。
-5. **编码取舍**：H.264（h264/avc/avc1）rank 0 最优先；HEVC（hevc/h265/hvc1/hev1/bytevc1，bytevc1 对外标 hevc）rank 1；bytevc2 rank 2 无浏览器方案（仅当宽高/时长可确认才列出，用于"该集无法在浏览器播放"提示）。auto=同分辨率全部兼容编码并列；固定画质=按档过滤，不允许静默降档；仅剩 bytevc2 时报"无可兼容源"。
-
-### 6.3 画质档位
-
-档位以字符串/短边像素为准：`4k→2160`、`2k→1440`、`fhd→1080`、`hd→720`、`sd→480`、`ld→360`。官网线仅单档 360P H.264；App 线常为 360P/540P/720P/1080P 多档，加密（CENC）档浏览器不可播。
+- 档位以字符串/短边像素为准：`4k→2160`、`2k→1440`、`fhd→1080`、`hd→720`、`sd→480`、`ld→360`。
+- 编码优先级：H.264（`h264/avc/avc1`）优先于 HEVC（`hevc/h265/hvc1/hev1/bytevc1`）；`bytevc2` 无浏览器解码方案，仅剩 `bytevc2` 时明确提示不可播。
+- 加密档位：仅在附带合法 32 位十六进制内容密钥时由浏览器端执行标准 CENC AES-CTR 解密（见 §13）。
 
 ### 6.4 批量取链（downloadLinks）
 
-下载是「一次请求内顺序解析所有选中集」。分集不再标锁定后，全选可能一次带上几百集；若连续 **3 集**因线路级故障失败（官网不公开本集且 App 线也没取到——同一批次内线路状态不会变），其余集不再请求上游，直接标记失败「前 3 集取链均因片源线路不可用失败，本集未再请求上游，可稍后重试」。成功一集即重新计数。目的：避免一次全选对官网与 App 接口各打出上百次必然失败的请求。
+下载为一次请求内顺序解析全部选中集；若连续 **3 集**因线路级故障失败，其余集不再继续请求上游，直接返回熔断提示；成功一集即重置计数。
 
-### 6.5 取源边界（2026-11-25 对照上游 8.3 实测）
+### 6.5 取源边界
 
-- 上游 8.3 默认取源顺序为四条线路：`openhongguo`（Apache-2.0 的社区 npm 包，Go 编译成 WASM）→ 原生 SDK 助手（`hongguo-sdk-playback`，仅 macOS/Windows 的可执行程序，用 Unicorn 模拟执行官方 App 的签名库来生成真签名）→ `app`（纯 JS 重写的签名算法，约 900 行，GPL）→ `web`（官网公开片源）。
-- 本仓库只按行为迁移了 `web` 两条。原生助手与 GPL 签名算法不迁移（许可与平台限制，后者依赖桌面端二进制）。
-- 本机网络实测：`openhongguo` 设备注册与分集列表正常，但取播放模型对公开的第 1 集与非公开的第 6 集同样返回 `ANONYMOUS_LIMITED`（匿名空结果，允许换设备重试后仍空）。即播放模型接口对匿名客户端的空响应是环境级的，不是本仓库签名实现单方面的问题；上游自身的 `app` 线路也带有「空响应→换设备身份重试、相邻请求间隔 1 秒、熔断」的整套应对。
-- 因此在当前环境下，超过官网公开前缀的集，本仓库三条线路都取不到，按 §6.1-兜底 的提示如实说明；选集不再置灰（§5），线路可用的环境里会自动恢复可播。
-- 本仓库 App 线已知偏差（已定位、未修——修了也不改变上面结论）：设备注册的密钥派生多算了一次 sha512（实现为 `kdfKey(sha512(rand))`，规格与上游为 `sha512(sha512(rand)+SALT)`，服务端因此解不开报文、返回 `device_id:0`）；注册报文的设备档案字段少于上游、`_gen_time` 位置与单位不符；缺 `Accept`、`x-neptune` 请求头。
-
-## 7. 签名头族（App 线请求头）
-
-| 头 | 算法要点 |
-|---|---|
-| `x-khronos` | 秒级时间戳 |
-| `x-ss-req-ticket` | 毫秒时间戳字符串（**7.7 起播放器家族不再发送**） |
-| `x-ss-stub` | body MD5（大写 hex；仅带 body 请求；**GET 无 body 时不发送**） |
-| `x-ladon` / `x-helios` | 以 MD5(随机 4 字节 + aid) 34 轮表加密字符串 `{ts}-{licenseId}-{aid}`，输出「随机字节+密文」base64；不同线路 licenseId 不同（旧播放线 1611921764、V5 线 646637794、通用线 1588093228） |
-| `x-gorgon` | 对 query/body 的 MD5 前 4 字节 + SDK 版本 + 时间戳做 RC4 变体与逐字节混淆，hex 输出（含前缀字节与 16 位随机数） |
-| `x-argus` | protobuf 消息（license、device_id、query 版本名、stub/query 的 SM3 前 6 字节等）经 Simon 分组密码 + AES-CBC，前缀 `f281`，base64 |
-| `x-medusa` | protobuf 消息（固定 magic、SDK 版本、query 的 SM3 前 6 字节、query+body 的 SM3、设备档案）经 SM3 派生密钥 xmxor + 自定义 AES-CBC（key/IV 为固定 32 字节 hex），base64 |
-
-签名分支依赖 `getIv` 混合链（吸收 SM3(query)、MD5(body)、时间戳小端字节），不同线路要求不同分支值；生成时按毫秒递增 `_rticket` 重试（通用线 ≤128 次、V5 线 ≤1024 次）直到命中。SM3 为国密 GB/T 32905 哈希（Node 内置 crypto 无此算法，需自带实现）。
-
-> 本站实现取舍（如实声明）：官网直链线与公开兜底线全部实现；App 线按 §6.2 多路由（preload → video_tab → player）尽力实现，签名头族中 medusa 为语义构造值（不可字节级重构成员，见 decisions #31），受上游间歇风控影响，实测结论以 docs/live-smoke-report.md 为准。取链顺序为官网直链 → 公开兜底 → App 线（与上游 app 优先相反：本站实测官网直链零风控且稳定，详见 decisions #40）。
+- 本公开仓库仅内置官网公开线路（§6.1 官网直链与公开兜底接口）及通用外部子进程协议客户端（§12），**不内置、不分发**任何第三方 App 私有签名实现或逆向算法。
+- 未挂载外部扩展服务时，超过官网公开前缀的分集按 §6.1-兜底 提示不可播；配置兼容 §12 协议的外部服务后，主应用自动按 §12.2 顺序取链并在浏览器端解密播放。
 
 ## 8. 详情与公开数据（public-details.js）
 
@@ -187,20 +141,11 @@ Socket 实际解析结果逐一校验（防 rebinding）；解析全为 Fake-IP�
 
 详情、下一季、取链、下载这几个接口按请求里的 `?source=` 选适配器，不带时用首个来源。前端只在剧集不属于首个来源时，才在详情页、播放页地址和接口请求上带 `?source=`（首个来源的地址保持不变）。观看记录和收藏按各自保存的 `source` 选适配器（上新日历、检查更新）。
 
-## 11. 创作者专辑（content_type 1003；2026-11-24 上游 8.2 新增，本仓库登记缓行）
-
-目录/详情返回 `content_type: 1003` 的剧为「创作者专辑」，普通分集链路不适用：
-
-- 分集列表与播放统一走 `POST /novel/player/album_detail/v1/`（播放器家族 V5 签名，POST gzip）：body `{album_id, series_ids: [], need_video_detail_info: true, biz_param: {video_platform: 3}}`；大整数字段（album_id/series_id 及 _str）须按字符串保留。
-- 解析：视频行仅收 `content_type: 1001` 的 vid；专辑自身 `content_type: 1003`；封面等 URL 过滤 `.heic`。
-- 空响应（EMPTY_RESPONSE）重试 ≤3 次。
-- **本仓库缓行依据**：design.md 本期功能清单不含创作者专辑内容类型；固定数据模式亦无此类剧目。已在取源层规格登记，二期实现时按本节行为重写。
-
 ## 12. 可选外部签名服务接入规范（JSONL 子进程协议）
 
 红果官网匿名只公开每部剧的前几集。主应用（MIT）**不内置、不分发**任何第三方二进制或逆向签名实现，而是通过环境变量 `MINGDRAMA_SDK_SIGNER` 预留了一条可选的外部子进程扩展接口（`src/lib/source/hongguo/sdk-client.ts`）。未配置或入口不存在时，本线路自动停用，主应用照常运行官网公开线路。
 
-> 注：具体的外部签名服务实现已剥离至独立私有仓库维护（decisions #73），本公开文档仅保留主应用侧的通用进程协议与接入约束。
+> 注：具体的外部扩展实现不包含于本公开仓库（decisions #73），本文档仅定义主应用侧的通用进程协议与接入约束。
 
 ### 12.1 外部服务进程协议（stdin / stdout JSONL）
 
@@ -218,8 +163,8 @@ Socket 实际解析结果逐一校验（防 rebinding）；解析全为 Fake-IP�
 
 - **位置与启用**：通过 `MINGDRAMA_SDK_SIGNER` 指定入口文件（设为 `off` 强制停用）；未设置时按默认路径顺序探测 `<cwd>/sdk-signer/dist/service.mjs`（如 Docker 只读挂载 `/app/sdk-signer`）与 `<cwd>/../../sdk-signer/dist/service.mjs`。入口文件不存在时自动停用。
 - **缓存目录**：`<数据目录>/sdk-signer/`。
-- **取链顺序**：外部签名服务线路（启用时）→ 官网直链 → 官网公开兜底 → §6.2 旧 App 线路。
-- **模型 → 档位**：`model.video_list[]` 每项取 `video_meta.definition / codec_type / vwidth / vheight / size`、`encrypt_info.encrypt / spade_a / encryption_method`、`main_url`、`backup_url`。编码：`h264/avc/avc1` → h264；`hevc/h265/hvc1/hev1/bytevc1` → hevc；`bytevc2` → bytevc2；其他丢弃。地址必须是 HTTPS、无用户信息、主机在 `qznovelvod.com`、`fqnovelvod.com`、`douyinvod.com` 之下。加密档仅在加密方式为 `cenc` 开头（或未声明）且密钥为 32 位十六进制时附带密钥下发给浏览器解密；`backupUrl` 留作主地址慢时的并发兜底地址。
+- **取链顺序**：外部签名服务线路（启用时）→ 官网直链 → 官网公开兜底。
+- **模型 → 档位**：`model.video_list[]` 每项取 `video_meta.definition / codec_type / vwidth / vheight / size`、`encrypt_info.encrypt / encryption_method`、`main_url`、`backup_url`。编码：`h264/avc/avc1` → h264；`hevc/h265/hvc1/hev1/bytevc1` → hevc；`bytevc2` → bytevc2；其他丢弃。地址必须是 HTTPS、无用户信息、主机在 `qznovelvod.com`、`fqnovelvod.com`、`douyinvod.com` 之下。加密档仅在加密方式为 `cenc` 开头（或未声明）且外部服务返回的密钥为 32 位十六进制时附带密钥下发给浏览器解密；`backupUrl` 留作主地址慢时的并发兜底地址。
 - **健壮性策略**：单请求串行；模型缓存 2 分钟（最多 128 条）；分集表缓存 10 分钟（最多 64 部），详情接口返回后在后台预先备表；连续 3 次失败熔断 60 秒；单次超时 45 秒（冷启动首请求放宽到 120 秒）；闲置 5 分钟退出并按需重建；终止子进程时先发 `SIGTERM`，2 秒未退再 `SIGKILL`。
 - **批量下载**：按每批最多 8 集请求；取不到的集逐集回落官网线路。
 
@@ -229,11 +174,10 @@ Socket 实际解析结果逐一校验（防 rebinding）；解析全为 Fake-IP�
 
 上游没有可参考的浏览器实现（2026-11-26 核对）：它的桌面版与 Docker 版在主进程或服务端解密，自写解密器只认「不分片 + senc + 整样本」，遇到其他形态会静默产出仍是密文的文件；它给本项目的交接文档把解密链列为「不迁」。只有安卓版是在网页脚本里解析、解密后生成 Blob 地址交给播放器——本节走的就是这条路。
 
-### 13.1 内容密钥
+### 13.1 内容密钥契约
 
-- 每条加密流的 `encrypt_info` 里有 `spade_a`（base64）、`kid` 与 `encryption_method`（实测恒为 `cenc-aes-ctr`）。内容密钥（16 字节）由 `spade_a` 推导：base64 解码（`-`→`+`、`_`→`/`）；有效区间长度 = 总长 −（前三个字节的异或值）+ 47，再封顶为总长 − 1，不足 33 即无效；从第 2 个字节起逐字节还原——两个滚动值（初值 85、246）按下标奇偶交替，把「上一滚动值 异或 当前字节」减去 21 与下标的置位数后写回，并把当前字节存成该滚动值；还原结果的第 2 至 33 字节应是 32 位十六进制，即密钥。
-- 推导在独立目录 `sdk-signer/src/contentkey.ts` 里做（它来自上游 GPL 代码所描述的行为），随服务进程的响应以 `contentKeys`（与 `video_list` 顺序对应）交给主应用；主应用取链时把它放进档位的 `key` 字段（decisions #47）。
-- **密钥校验**（与上游一致）：只有「加密方式是 `cenc` 开头（或没写）且密钥是 32 位十六进制」的加密档才带密钥，规范成小写；其余加密档不带密钥，按不可播处理。加密方式没写时先按可解处理，因为解密模块会按文件里声明的方案再核一次（见 13.3 第 6 条）。
+- 外部签名服务负责解析加密档的 16 字节内容密钥，并随 §12.1 响应的 `contentKeys`（与 `video_list` 顺序对应，32 位十六进制字符串）返回给主应用；主应用取链时将其放入档位的 `key` 字段，**主应用自身不包含任何专有密钥派生逻辑**。
+- **密钥校验**：仅当加密方式为 `cenc` 开头（或未声明）且密钥匹配 32 位十六进制格式时，主应用才规范为小写并附带下发给浏览器解密；其余加密档按不可播处理。加密方式未声明时先放行至浏览器端，由标准 CENC 解密模块按 MP4 盒内声明的 `schm` 方案再核验一次（见 §13.3 第 6 条）。
 
 ### 13.2 实测的文件形态（《穿越八零，我把娘俩宠成宝》两集 × 五档一致）
 

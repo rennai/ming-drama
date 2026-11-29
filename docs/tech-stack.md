@@ -1,27 +1,24 @@
 # 技术栈与工程约定 — MingDrama
 
-技术选型（已确认）与开发约定。选型原则：**AI 开发友好**——训练数据密度（生成代码开箱可运行率）优先，其次约定明确性、类型反馈环、生态文档质量。
+当前生产技术选型与开发约定。选型原则：**精简可靠、低运维成本、强类型反馈环**。
 
-## 选型总表（14 项）
+## 选型总表
 
-| # | 项 | 选型 | 备选（未采纳） |
+| # | 项 | 选型 | 说明 |
 |---|---|---|---|
-| 1 | 语言 | **TypeScript** | JavaScript + JSDoc；JavaScript |
-| 2 | 框架/路由 | **Next.js App Router + React 19**（Next.js 16+，Turbopack） | Pages Router；混合 |
-| 3 | 样式与组件 | **Tailwind CSS + shadcn/ui**（管理后台表格用 TanStack Table） | Ant Design；MUI |
-| 4 | 服务端数据获取 | **TanStack Query** | SWR；RTK Query |
-| 5 | 客户端状态 | **Zustand** | Jotai；Redux Toolkit |
-| 6 | 表单与校验 | **react-hook-form + zod**（zod 同时用于 API 入参，前后端一套 schema） | TanStack Form；AntD Form |
-| 7 | API 层 | **REST Route Handlers + zod**（Node runtime，`/api/*`） | Server Actions；tRPC |
-| 8 | 认证 | **Better Auth**（自托管；用户管理 + admin 插件 + 会话开箱） | 自研 jose 会话；Auth.js v5 |
-| 9 | 数据存储 | **SQLite + Drizzle ORM**（better-sqlite3，单文件，数据目录挂卷） | JSON 文件；PostgreSQL |
-| 10 | 密码哈希 | **Better Auth 内置 argon2** | node:crypto scrypt；bcryptjs |
-| 11 | 视频播放器 | **原生 `<video>` + 自研控制条与弹幕**（从桌面版迁移，不引播放器库） | Vidstack；Video.js |
-| 12 | 测试 | **Vitest + Playwright** | Jest；node:test |
-| 13 | Lint / 格式化 | **ESLint + Prettier** | Biome；oxlint |
-| 14 | 包管理器 | **pnpm** | npm；bun |
+| 1 | 语言 | **TypeScript（strict）** | 前后端统一类型约束 |
+| 2 | 框架/路由 | **Next.js 16（App Router + Turbopack）+ React 19** | 单体全栈，standalone 生产输出 |
+| 3 | 样式与组件 | **Tailwind CSS v4 + 三层主题 Token CSS**（管理后台表格用 `@tanstack/react-table`） | 亮/暗双模式令牌，零重型 UI 框架 |
+| 4 | 数据请求与校验 | **原生 `fetch` + `zod`** | 前后端复用校验 schema，轻量无冗余状态库 |
+| 5 | API 层 | **REST Route Handlers（Node runtime，`/api/*`）** | 适合流式兜底代理与服务端取源 |
+| 6 | 认证与密码哈希 | **Better Auth（admin 插件）+ `argon2`（argon2id）** | 自托管多用户、固定超管、会话管理开箱即用 |
+| 7 | 数据存储 | **SQLite + Drizzle ORM（`better-sqlite3`）** | 单文件持久化，数据目录挂卷即备份 |
+| 8 | 视频播放与软解 | **原生 `<video>` + 浏览器端 CENC 解密 + `@libmedia/avplayer`（HEVC WASM 软解兜底）** | 零服务器视频流量、零服务端转码 |
+| 9 | 测试 | **Vitest + Playwright（E2E + 视觉对照）** | 单元、端到端与多断点视觉三层覆盖 |
+| 10 | Lint / 格式化 | **ESLint + Prettier** | 0 error 门禁 |
+| 11 | 包管理器 | **pnpm** | 通过 corepack 锁定版本 |
 
-PWA：仅做 manifest（应用名/图标/standalone 全屏），**不引入 Service Worker**——私人站离线无意义，SW 缓存失效与调试成本大于收益；实现即 Next.js 内置 manifest 配置，无需第三方库。
+PWA：仅做 Web App Manifest（应用名/图标/standalone 全屏），**不引入 Service Worker**——自托管点播站离线无意义，避免 SW 缓存失效与调试复杂度。
 
 ## 命名规范
 
@@ -34,41 +31,29 @@ PWA：仅做 manifest（应用名/图标/standalone 全屏），**不引入 Serv
 
 ### 认证：Better Auth
 
-Auth.js（NextAuth）已并入 Better Auth 团队维护、处于维护模式；Better Auth 是当前自托管认证的事实标准。与需求严丝合缝：自托管、用户名密码、用户 CRUD、固定超管（admin 插件）、会话管理（登出所有设备）、注册开关。密码哈希（argon2）内置。
+Better Auth 是当前自托管 TypeScript 应用成熟的认证方案，覆盖用户名密码登录、用户 CRUD、固定超管（admin 插件）、全设备登出与开放注册开关，配合 argon2id 安全哈希。
 
 ### 存储：SQLite + Drizzle
 
-单文件、零运维（挂卷即持久化）、better-sqlite3 同步 API 极简、与 Next 同进程；Drizzle schema 即代码，AI 依据 schema 生成查询几乎不出错；事务保证多用户并发写安全。全部实体（用户/会话/观看记录/收藏/偏好/公告/配置）入库一个 `.db` 文件。PostgreSQL 留作增长后升级路径。
+单文件、零额外数据库运维（挂卷即持久化）、`better-sqlite3` 同步 API 简洁高效，与 Next.js 同进程运行；Drizzle schema 即迁移依据，事务保证多用户并发写安全。全部业务实体（用户/会话/观看记录/收藏/偏好/搜索与下载历史/系统配置）入库单一 `.db` 文件，支持按需启用 WAL 模式（`MINGDRAMA_SQLITE_WAL=1`）。
 
 ### API 层：REST Route Handlers
 
-REST 与桌面版组件迁移路径最贴合（桌面版 preload API 清单一一对应 `/api/*` 路由），训练数据最多。zod 一套 schema 前后端复用。tRPC 端到端类型安全更强，但与 fetch 适配层设计冲突；Server Actions 不适合流式代理与取链接口。API 路由统一 Node runtime（上游取源模块依赖 Node 环境，不用 Edge）。
+所有 `/api/*` 路由统一运行于 Node runtime，便于服务端发起上游元数据请求、做 SSRF 公网校验及可选的媒体兜底流式代理，不依赖 Edge runtime。
 
-### 播放器：不引库
+### 播放器：原生 `<video>` + 自研控制面 + 按需软解
 
-播放交互（双击全屏、S/D 倍速、长按 2 倍速、弹幕设置、WASM 软解、画质增强）全部有桌面版自研实现可迁移；引 Vidstack/Video.js 要推翻重学，收益为负。弹幕同样迁移自研实现。
-
-### 语言：TypeScript
-
-类型是 AI 开发最有效的纠错环（接口形状写错立刻暴露）。从桌面版迁移的 JS 模块渐进补类型（allowJs 共存起步）。
-
-## 框架性能评估（为什么维持 Next.js）
-
-- 曾经的痛点（webpack 构建慢、dev 启动慢）已由 Next.js 16 Turbopack（默认打包器）解决：构建快 2–5 倍、Fast Refresh 快 5–10 倍。
-- 本项目运行时从来不是瓶颈：负载为几十并发 × KB 级 JSON；真实延迟在上游接口（百毫秒到秒级）与用户到 CDN 的视频流。
-- 关键认知：强制登录的私有站上 SSR/RSC 的两大卖点（SEO、公共首屏）价值归零——选 Next 的真实理由是 AI 训练数据密度（生态最大），不是性能。
-- 备选与否决：Vite SPA + Hono API（运行时更轻但省的内存无实质意义、组合训练数据少）；TanStack Start（生态年轻、训练密度低）；Astro/SvelteKit（非 React 生态，与迁移前提冲突）。
-- 未被锁死：Better Auth / Drizzle / TanStack Query / Zustand / RHF+zod / shadcn 全部框架无关，未来迁移损失集中在路由与 API 层。
+桌面与移动端共享同一套播放控制状态机（双击全屏、快捷键、长按 2×、移动端手势切集、CENC 浏览器端本地解密），仅当浏览器原生不支持 HEVC 时按需加载自托管的 `@libmedia/avplayer`（LGPL-3.0 弱著佐权，未修改源码，随附 `NOTICE.txt` 与 `COPYING.LGPLv3`），按内容指纹永久缓存。
 
 ## 落地资源防护
 
-- 生产镜像 `output: standalone` + node:20-slim，不带 dev 依赖
-- Node 进程设 `--max-old-space-size` 上限（如 512MB），保护 2G 小机
-- API 路由统一 Node runtime；不开 ISR/预取等对私有站无用的特性
-- SQLite 与 Next 同进程（better-sqlite3 同步调用），不额外起服务
-- dev 模式只在开发机跑，不部署到服务器
+- 生产镜像多阶段构建（`node:24-bookworm-slim` 构建 + `debian:12-slim` 仅拷入 `node` 与 `standalone` 产物），非 root（UID `1001`）运行，应用代码目录只读
+- Node 进程建议设 `--max-old-space-size=512`，保护 2G 内存小机
+- API 路由统一 Node runtime；关闭对强制登录私有站无意义的 ISR 与 `<Link>` 自动预取
+- SQLite 与主进程同容器运行，无需额外数据库容器
+- `pnpm dev` 仅用于本地开发，生产统一使用 Docker 镜像或 `pnpm build` 后的 standalone 产物
 
 ## 版本基线
 
-- Next.js 16+（App Router、React 19、Turbopack 默认、缓存默认关闭）
-- 其余依赖取实施时当前稳定版，不在本文锁定版本号
+- Node.js 24 LTS / pnpm 12（以 `package.json` `packageManager` 为准）
+- Next.js 16+（App Router、React 19、Turbopack 默认）

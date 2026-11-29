@@ -22,9 +22,8 @@ import {
   fetchWebEpisodeList,
   fetchWebPlayUrl,
 } from "./series";
-import { attemptAppPlayUrl, attemptAppSearch } from "./app-line";
 import { SDK_BATCH, getSdkClient, type SdkVideo } from "./sdk-client";
-import { parseSdkModel, qualityLabel } from "./sdk-model";
+import { parseSdkModel } from "./sdk-model";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
 import { WEB_ORIGIN, TtlCache } from "./web-base";
 
@@ -135,15 +134,7 @@ class HongguoAdapter implements SourceAdapter {
   async search(q: string): Promise<SearchGroup> {
     try {
       const items = await searchWeb(q);
-      if (items.length) return { source: this.id, sourceLabel: this.label, items, hasMore: false };
-      const extra = await attemptAppSearch(q).catch(() => [] as SeriesSummary[]);
-      return {
-        source: this.id,
-        sourceLabel: this.label,
-        items: extra,
-        hasMore: false,
-        failed: extra.length === 0,
-      };
+      return { source: this.id, sourceLabel: this.label, items, hasMore: false };
     } catch (e) {
       void (e instanceof HongguoSearchError);
       return { source: this.id, sourceLabel: this.label, items: [], hasMore: false, failed: true };
@@ -182,19 +173,19 @@ class HongguoAdapter implements SourceAdapter {
   }
 
   /**
-   * 取链：官方签名库线路 → 官网直链 → 官网公开兜底 → App 签名链（顺序见 decisions #47）。
-   * appLineDown=true 表示全部线路都没拿到——线路级故障而不是某一集的问题，批量取链据此熔断。
-   * skipSdk=true 时签名库线路只读缓存、不发新请求（批量下载已经按批要过模型）。
-   * 官网线路用页面给的编号（可能是混淆串），App 线路用纯数字编号。
+   * 取链：可选外部签名服务（启用时）→ 官网直链 → 官网公开兜底（顺序见 decisions #47、#73）。
+   * lineDown=true 表示全部线路都没拿到——线路级故障而不是某一集的问题，批量取链据此熔断。
+   * skipSdk=true 时外部签名服务只读缓存、不发新请求（批量下载已经按批要过模型）。
+   * 官网线路用页面给的编号（可能是混淆串），外部签名服务用纯数字编号。
    */
   private async resolveLink(
     id: string,
     ep: number,
     quality: string,
     skipSdk = false,
-  ): Promise<{ link: PlayLinkResult; appLineDown: boolean }> {
-    const fine = (link: PlayLinkResult) => ({ link, appLineDown: false });
-    const down = (link: PlayLinkResult) => ({ link, appLineDown: true });
+  ): Promise<{ link: PlayLinkResult; lineDown: boolean }> {
+    const fine = (link: PlayLinkResult) => ({ link, lineDown: false });
+    const down = (link: PlayLinkResult) => ({ link, lineDown: true });
     const ids = await this.episodeIdsOf(id);
     const appVid = ids.app[ep - 1];
     const webVid = ids.web[ep - 1];
@@ -210,7 +201,7 @@ class HongguoAdapter implements SourceAdapter {
         unplayableReason: withheld ? webOnlyReason(ids.web.length, ids.appFailure ?? "未安装") : "未找到该集（可能未更新或已下架）",
       });
     }
-    // 线路 0：官方签名库线路（多档画质；独立进程，未安装时停用）
+    // 线路 0：可选外部签名服务（多档画质；独立进程，未配置时停用）
     this.bytevc2Only = false;
     this.sdkFailure = null;
     const sdk = appVid ? await this.sdkVariants(appVid, skipSdk) : null;
@@ -250,34 +241,6 @@ class HongguoAdapter implements SourceAdapter {
         });
       }
     }
-    // 上游语义：public_fallback_unavailable = 官网公开片源不提供本集（网页源可播前缀之外的集）。
-    // 这只是本线路的失败原因，不终止回退链——继续 App 签名链（上游 fetchPlayUrlFresh：
-    // 每条线路失败进 sources 记录后继续下一条，全部失败才判不可播）。
-    // 线路 3：App 签名链（多档画质；preload→video_tab→player 多路由，不可重构成员按规格尝试）
-    const app = await attemptAppPlayUrl(appVid ?? webVid!).catch(() => null);
-    if (app?.ok && app.variants.length) {
-      const variants = app.variants
-        .filter((v) => !v.encrypted && !/bytevc2/i.test(v.codec))
-        .map((v) => ({
-          quality: qualityLabel(v.quality, 0, v.height),
-          codec: (/(h264|avc)/i.test(v.codec) ? "h264" : "hevc") as "h264" | "hevc",
-          width: v.width,
-          height: v.height,
-          encrypted: false,
-          url: v.url,
-        }));
-      if (variants.length === 0) {
-        return fine({
-          url: "",
-          quality,
-          codec: "bytevc2",
-          variants: [],
-          unplayable: true,
-          unplayableReason: BYTEVC2_ONLY_REASON,
-        });
-      }
-      return fine({ url: variants[0]!.url, quality, codec: variants[0]!.codec, variants });
-    }
     // 全部线路都没拿到
     return down({
       url: "",
@@ -289,7 +252,7 @@ class HongguoAdapter implements SourceAdapter {
         ? BYTEVC2_ONLY_REASON
         : `各取源线路都未取得本集片源（签名库:${
             appVid ? (this.sdkFailure ?? "未启用") : "没有分集编号"
-          } 官网:${webNote} 兜底:${fb?.reason ?? "-"} App:${app?.error ?? "-"}）。本集暂时无法播放，可在官方 App 观看。`,
+          } 官网:${webNote} 兜底:${fb?.reason ?? "-"}）。本集暂时无法播放，可在官方 App 观看。`,
     });
   }
 
@@ -396,8 +359,8 @@ class HongguoAdapter implements SourceAdapter {
         });
         continue;
       }
-      const { link, appLineDown } = await this.resolveLink(id, ep, quality, batched.has(ep));
-      downStreak = appLineDown ? downStreak + 1 : 0;
+      const { link, lineDown } = await this.resolveLink(id, ep, quality, batched.has(ep));
+      downStreak = lineDown ? downStreak + 1 : 0;
       // 加密档把密钥一起交给浏览器，由浏览器解密后再保存（行为规格 §13.5）
       const chosen = link.unplayable ? undefined : link.variants.find((v) => v.url === link.url);
       out.push({

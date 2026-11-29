@@ -21,12 +21,12 @@ Next.js 16（App Router，TypeScript strict，Turbopack）· React 19 · Tailwin
 
 | 文档 | 内容 |
 |---|---|
+| [docs/deploy.md](docs/deploy.md) | 自托管部署指南（Docker / Portainer / HTTPS 反代 / 升级与备份） |
 | [docs/design.md](docs/design.md) | 概要设计：硬约束、架构、页面与路由、功能模块、数据设计 |
 | [docs/tech-stack.md](docs/tech-stack.md) | 技术栈选型、工程约定、命名规范 |
-| [docs/feature-map.md](docs/feature-map.md) | 功能对照表：硬约束/58 功能点/非功能/原型控件 ↔ 实现+测试 |
-| [docs/source-spec.md](docs/source-spec.md) | 红果取源层行为规格（按行为重写的依据） |
+| [docs/feature-map.md](docs/feature-map.md) | 功能对照表：硬约束/功能点/非功能/原型控件 ↔ 实现+测试 |
+| [docs/source-spec.md](docs/source-spec.md) | 取源层行为规格与外部扩展子进程协议 |
 | [docs/ui-deltas.md](docs/ui-deltas.md) | 视觉对照的新增控件与掩码登记 |
-| [docs/live-smoke-report.md](docs/live-smoke-report.md) | 真实上游冒烟实测报告 |
 | [docs/decisions.md](docs/decisions.md) | 决策记录（轻量 ADR），持续追加 |
 | [docs/brand/guidelines.md](docs/brand/guidelines.md) | 品牌标识（MD Monogram）、矢量/位图素材包与使用规范 |
 
@@ -42,7 +42,7 @@ pnpm typecheck      # tsc --noEmit
 pnpm test           # Vitest 单元测试
 pnpm test:e2e       # Playwright（桌面 1280 + 移动 390 触屏各一遍；fresh 构建+清库）
 pnpm test:visual    # 视觉对照（12 路由×3 宽度默认态 + 14 交互态 + 760/761 断点）
-pnpm live-smoke           # 真实上游冒烟（写 docs/live-smoke-report.md）
+pnpm live-smoke           # 真实上游冒烟（本地输出至 .smoke-live/report.md，不入库）
 pnpm verify:soft-decoder  # 校验自托管软解 WASM 大小与 SHA-256 清单
 pnpm db:generate          # 修改 schema 后生成迁移
 node scripts/generate-icons.mjs  # 重新生成应用图标
@@ -61,13 +61,16 @@ node scripts/generate-icons.mjs  # 重新生成应用图标
 | `MINGDRAMA_ADMIN_USERNAME` / `MINGDRAMA_ADMIN_PASSWORD` | 首次启动初始化的固定超级管理员 |
 | `MINGDRAMA_BASE_URL` | 站点对外地址（默认 http://localhost:3000） |
 | `MINGDRAMA_DRIZZLE_DIR` | 迁移目录（可选，默认 ./drizzle；不在工作目录下时指定） |
-| `MINGDRAMA_SDK_SIGNER` | 红果签名库线路的入口文件（可选）：不设时按默认位置找 `sdk-signer/dist/service.mjs`，`off` 即停用 |
+| `MINGDRAMA_SQLITE_WAL` | 设为 `1` 开启 SQLite WAL 模式（可选；备份注意事项见 [docs/deploy.md](docs/deploy.md)） |
+| `MINGDRAMA_SDK_SIGNER` | 可选外部扩展服务入口（不设时默认探测 `sdk-signer/dist/service.mjs`，`off` 停用；公开镜像不包含外部服务） |
 | `MINGDRAMA_FIXED_DATA` | 测试专用：固定数据模式（生产不要开启） |
 | `MINGDRAMA_TEST_ASSETS_DIR` | 测试专用：原型素材目录 |
 
 ## 部署（Docker / ghcr.io）
 
-### 方式 A：使用 GitHub Container Registry 预构建镜像（推荐，生产 VPS）
+> 完整自托管指南（含 Portainer Stack、Caddy / Nginx / NPM 反向代理、Cloudflare、安全加固、升级回滚与 SQLite 备份）请阅读 **[docs/deploy.md](docs/deploy.md)**。
+
+### 方式 A：使用 GitHub Container Registry 预构建镜像（推荐）
 
 镜像由 GitHub Actions 自动构建发布至 `ghcr.io/rennai/ming-drama`（`linux/amd64`，纯 MIT 洁净镜像）：
 
@@ -79,9 +82,9 @@ docker compose -f compose.prod.yaml pull
 docker compose -f compose.prod.yaml up -d
 ```
 
-- 生产环境建议配合 HTTPS 反向代理（见 [deploy/Caddyfile.example](deploy/Caddyfile.example)），使浏览器处于安全上下文、原生启用 WebCrypto 硬件加速解密并保护会话 Cookie。
-- 首次启动自动建库建表并初始化超级管理员（环境变量中的用户名/密码），未登录访问一律被导向登录页。
-- 生产镜像 `output: standalone`，基础镜像 `node:24-slim`，非 root 运行，应用目录只读、`--max-old-space-size=512` 保护 2G 小机。
+- 生产环境强烈建议配合 HTTPS 反向代理（见 [docs/deploy.md](docs/deploy.md#4-https-反向代理与域名接入) 与 [deploy/Caddyfile.example](deploy/Caddyfile.example)），保护会话 Cookie 并启用浏览器 WebCrypto 硬件加速解密。
+- 首次启动自动建库建表并初始化超级管理员（密码至少 8 位），未登录访问一律被导向登录页。
+- 生产镜像多阶段构建（`node:24-bookworm-slim` 构建 + `debian:12-slim` 运行），非 root（UID `1001`）运行、应用目录只读、`--max-old-space-size=512` 保护 2G 小机。
 - SQLite 数据目录挂载卷持久化于 `/app/data`。
 
 ### 方式 B：本地源码构建

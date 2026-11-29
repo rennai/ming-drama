@@ -3,27 +3,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // 取链前的公网校验要做域名解析，测试里直接放行
 vi.mock("@/lib/media-guard", () => ({ assertPublicHttpUrl: vi.fn(async () => ({ ok: true })) }));
 
-// 旧 App 签名链与签名库线路都按桩处理（本测只钉取链链路的走向，不测签名本身）
-vi.mock("@/lib/source/hongguo/app-line", () => ({
-  attemptAppPlayUrl: vi.fn(),
-  attemptAppSearch: vi.fn(async () => []),
-}));
+// 可选外部签名服务线路按桩处理（本测只钉取链链路的走向，不测外部实现）
 vi.mock("@/lib/source/hongguo/sdk-client", () => ({
   SDK_BATCH: 8,
   getSdkClient: vi.fn(() => null),
 }));
 
-import { attemptAppPlayUrl } from "@/lib/source/hongguo/app-line";
 import { adapter } from "@/lib/source/hongguo";
 import { getSdkClient, type SdkClient, type SdkVideo } from "@/lib/source/hongguo/sdk-client";
 import { fetchEpisodeList } from "@/lib/source/hongguo/series";
 
 /**
- * 红果分集锁定判定与取链走向（行为规格 docs/source-spec.md §5、§6.1-兜底、§12.10；decisions #46、#47）。
- * 取链顺序：官方签名库线路 → 官网直链 → 官网公开兜底 → 旧 App 签名链；
- * 网页源只公开前 N 集，之后的集靠后面的线路；线路失败只记录不终止。
+ * 红果分集锁定判定与取链走向（行为规格 docs/source-spec.md §5、§6.1-兜底、§12；decisions #46、#47、#73）。
+ * 取链顺序：可选外部签名服务线路（启用时）→ 官网直链 → 官网公开兜底；
+ * 网页源只公开前 N 集，之后的集靠外部扩展线路；线路失败只记录不终止。
  * 官网播放页有两种形状：旧形状给完整的纯数字编号表；2026-11-27 起只给公开的前几集（混淆串），
- * 完整的编号表要向签名库线路要。
+ * 完整的编号表要向外部签名服务要。
  */
 
 const VIDS = ["601", "602", "603", "604", "605", "606", "607", "608"]; // 8 集，网页源公开前 5
@@ -31,21 +26,12 @@ const VIDS = ["601", "602", "603", "604", "605", "606", "607", "608"]; // 8 集�
 const TOKENS = ["ip5p0TEniojr9AzEFniQNS7xYUI", "Y1gTPrp_QWMWyi3Jsr4r_R41QwU", "LSJJY4PNLcrxPLrUvkb-ftMzsns", "DaIHUoFwsQ3dLJgqHeCeDRNilxY", "x31CBXYHd1rNACMNZPxqaBiBuzY"].map(
   (tail) => `v1_${tail}`,
 );
-/** 签名库线路给的完整编号表（纯数字），与 TOKENS 对应的是同一部剧 */
+/** 外部签名服务给的完整编号表（纯数字），与 TOKENS 对应的是同一部剧 */
 const APP_VIDS = ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010"];
-
-const APP_STREAM = {
-  quality: "720",
-  codec: "h264",
-  width: 720,
-  height: 1280,
-  encrypted: false,
-  url: "https://v.qznovelvod.com/app/ep.mp4",
-};
 
 const SDK_URL = "https://v95-reading-video.qznovelvod.com/sdk/1080.mp4";
 const KEY = "ca7de25fdfa1a3f5307f11e2fec9ff9e";
-/** 签名库线路给出的播放模型：两条加密的 HEVC 流（1080p、360p） */
+/** 外部签名服务给出的播放模型：两条加密的 HEVC 流（1080p、360p） */
 const sdkVideo = (url = SDK_URL, video = VIDS[5]!): SdkVideo => ({
   video,
   model: {
@@ -53,12 +39,12 @@ const sdkVideo = (url = SDK_URL, video = VIDS[5]!): SdkVideo => ({
       {
         main_url: url,
         video_meta: { definition: "1080p", codec_type: "bytevc1", vwidth: 1080, vheight: 1924, size: 6335959 },
-        encrypt_info: { encrypt: true, kid: "6af09811", spade_a: "AAAA", encryption_method: "cenc-aes-ctr" },
+        encrypt_info: { encrypt: true, kid: "6af09811", encryption_method: "cenc-aes-ctr" },
       },
       {
         main_url: "https://v95-reading-video.qznovelvod.com/sdk/360.mp4",
         video_meta: { definition: "360p", codec_type: "bytevc1", vwidth: 360, vheight: 642 },
-        encrypt_info: { encrypt: true, kid: "6af09811", spade_a: "AAAA" },
+        encrypt_info: { encrypt: true, kid: "6af09811" },
       },
     ],
   },
@@ -142,8 +128,6 @@ beforeEach(() => {
   pageShape = "numeric";
   seoModes.clear();
   seriesOverrides.clear();
-  vi.mocked(attemptAppPlayUrl).mockReset();
-  vi.mocked(attemptAppPlayUrl).mockResolvedValue({ ok: true, variants: [APP_STREAM] });
   vi.mocked(getSdkClient).mockReset();
   vi.mocked(getSdkClient).mockImplementation(() => sdk);
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -191,12 +175,12 @@ describe("红果分集锁定判定", () => {
 });
 
 describe("红果取链顺序", () => {
-  it("签名库线路未安装时整条线路停用：直链失败、兜底 403 不终止，旧 App 线成功即返回", async () => {
-    const link = await adapter.playLink("77000002", 6, "auto", "u1");
+  it("外部签名服务未安装时整条线路停用：直链失败时回落官网公开兜底，成功即返回", async () => {
+    publicFallbackOk = true;
+    const link = await adapter.playLink("77000002", 1, "auto", "u1");
     expect(link.unplayable).toBeFalsy();
-    expect(link.url).toBe(APP_STREAM.url);
+    expect(link.url).toBe("https://v.qznovelvod.com/web/ep.mp4");
     expect(link.codec).toBe("h264");
-    expect(attemptAppPlayUrl).toHaveBeenCalledWith("606");
   });
 
   it("签名库线路给出带密钥的加密档时直接采用，不再请求官网线路", async () => {
@@ -211,7 +195,6 @@ describe("红果取链顺序", () => {
     ]);
     expect(sdk!.resolveMany).toHaveBeenCalledWith(["606"]);
     expect(webCalls()).toBe(0);
-    expect(attemptAppPlayUrl).not.toHaveBeenCalled();
   });
 
   it("签名库线路失败时落到官网线路，并记下失败原因", async () => {
@@ -221,7 +204,6 @@ describe("红果取链顺序", () => {
     expect(link.url).toBe("https://v.qznovelvod.com/web/ep.mp4");
     expect(link.quality).toBe("360P");
     expect(sdk!.describe).toHaveBeenCalled();
-    expect(attemptAppPlayUrl).not.toHaveBeenCalled();
   });
 
   it("签名库线路只给出 ByteVC2 档时继续走后面的线路；都拿不到时以 ByteVC2 作为原因", async () => {
@@ -242,7 +224,6 @@ describe("红果取链顺序", () => {
         },
       ],
     });
-    vi.mocked(attemptAppPlayUrl).mockResolvedValue({ ok: false, variants: [], error: "EMPTY" });
     const link = await adapter.playLink("77000005", 6, "auto", "u1");
     expect(link.unplayable).toBe(true);
     expect(link.codec).toBe("bytevc2");
@@ -259,14 +240,12 @@ describe("红果取链顺序", () => {
 
   it("全部线路都没拿到时如实说明每条线路的原因", async () => {
     sdk = fakeSdk({ error: new Error("boom") });
-    vi.mocked(attemptAppPlayUrl).mockResolvedValue({ ok: false, variants: [], error: "EMPTY" });
     const link = await adapter.playLink("77000007", 6, "auto", "u1");
     expect(link.unplayable).toBe(true);
     const reason = link.unplayableReason ?? "";
     expect(reason).toContain("签名库:SDK_REJECTED: playback-send");
     expect(reason).toContain("官网:SEO_MISMATCH");
     expect(reason).toContain("兜底:UPSTREAM_public_fallback_unavailable");
-    expect(reason).toContain("App:EMPTY");
   });
 });
 
@@ -307,11 +286,9 @@ describe("红果批量取链", () => {
   });
 
   it("连续 3 集各线路都取不到后，其余集不再请求上游", async () => {
-    vi.mocked(attemptAppPlayUrl).mockResolvedValue({ ok: false, variants: [], error: "EMPTY" });
     const before = fetchMock.mock.calls.length;
     const items = await adapter.downloadLinks("77000010", [1, 2, 3, 4, 5, 6, 7, 8], "auto", []);
     // 前 3 集：每集官网直链页 1 次 + 兜底接口 1 次（分集列表那次已按剧号缓存前的首次读取另计）
-    expect(attemptAppPlayUrl).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls.length - before).toBe(1 + 3 * 2);
     expect(items.map((it) => it.ok)).toEqual(Array(8).fill(false));
     expect(items.slice(0, 3).map((it) => it.reason)).toEqual(Array(3).fill(items[0]!.reason));
@@ -320,10 +297,19 @@ describe("红果批量取链", () => {
   });
 
   it("线路恢复后重新计数：失败不会因为中间隔了成功的集而累计", async () => {
-    vi.mocked(attemptAppPlayUrl).mockResolvedValueOnce({ ok: false, variants: [], error: "EMPTY" });
+    let fallbackCall = 0;
+    const orig = fetchMock.getMockImplementation() as (input: RequestInfo | URL) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const u = new URL(String(input));
+      if (u.pathname === "/api/video/protected/fallback-play-info") {
+        fallbackCall += 1;
+        publicFallbackOk = fallbackCall !== 1;
+      }
+      return orig(input);
+    });
     const items = await adapter.downloadLinks("77000011", [1, 2, 3, 4, 5], "auto", []);
     expect(items.map((it) => it.ok)).toEqual([false, true, true, true, true]);
-    expect(attemptAppPlayUrl).toHaveBeenCalledTimes(5);
+    expect(fallbackCall).toBe(5);
   });
 });
 
@@ -364,9 +350,8 @@ describe("官网只列公开的前几集时（2026-11-27 起的页面形状）",
     expect(sixth.unplayable).toBe(true);
     expect(sixth.unplayableReason).toContain("官网只公开前 5 集");
     expect(sixth.unplayableReason).toContain("未安装");
-    // 没有编号的集不去打扰官网线路和 App 线路
+    // 没有编号的集不去打扰官网线路
     expect(fallbackBodies()).toHaveLength(1);
-    expect(attemptAppPlayUrl).not.toHaveBeenCalled();
   });
 
   it("签名库线路取不到编号表：公开的前几集照常可播，其余集的原因里带出失败原因", async () => {
@@ -482,7 +467,6 @@ describe("官网直链只是试看流时", () => {
   it("兜底接口也拿不到时不拿试看流凑数，原因里如实写明", async () => {
     pageShape = "token";
     seoModes.set("77000030", "trial");
-    vi.mocked(attemptAppPlayUrl).mockResolvedValue({ ok: false, variants: [], error: "EMPTY" });
     const link = await adapter.playLink("77000030", 1, "auto", "u1");
     expect(link.unplayable).toBe(true);
     expect(link.unplayableReason).toContain("官网:只有试看流");

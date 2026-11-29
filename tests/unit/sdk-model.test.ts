@@ -3,19 +3,19 @@ import { codecOf, parseSdkModel, qualityLabel } from "@/lib/source/hongguo/sdk-m
 import { isPlayableVariant } from "@/lib/source/types";
 import { selectVariant } from "@/lib/quality";
 
-/** 签名库线路的播放模型 → 档位（行为规格 docs/source-spec.md §12.10） */
+/** 外部扩展服务的播放模型 → 档位（行为规格 docs/source-spec.md §12.2） */
 
 const KEY = "ca7de25fdfa1a3f5307f11e2fec9ff9e";
 const CDN = "https://v95-reading-video.qznovelvod.com/video.mp4";
 
-/** 取自真实模型的结构（数值做了缩写） */
+/** 取自标准播放模型的结构（数值做了缩写） */
 const model = {
   status: 10,
   video_duration: 66.6,
   video_list: [
-    { main_url: `${CDN}?1080`, backup_url: "https://v26-reading-video.qznovelvod.com/848647ec9", video_meta: { definition: "1080p", codec_type: "bytevc1", vwidth: 1080, vheight: 1924, size: 6335959 }, encrypt_info: { encrypt: true, kid: "6af0", spade_a: "AAAA" } },
-    { main_url: `${CDN}?720`, backup_url: "https://evil.example.com/not-a-cdn", video_meta: { definition: "720p", codec_type: "bytevc1", vwidth: 720, vheight: 1282, size: 3705817 }, encrypt_info: { encrypt: true, kid: "6af0", spade_a: "AAAA" } },
-    { main_url: `${CDN}?480`, video_meta: { definition: "480p", codec_type: "bytevc1", vwidth: 480, vheight: 854 }, encrypt_info: { encrypt: true, kid: "6af0", spade_a: "AAAA" } },
+    { main_url: `${CDN}?1080`, backup_url: "https://v26-reading-video.qznovelvod.com/848647ec9", video_meta: { definition: "1080p", codec_type: "bytevc1", vwidth: 1080, vheight: 1924, size: 6335959 }, encrypt_info: { encrypt: true, kid: "6af0" } },
+    { main_url: `${CDN}?720`, backup_url: "https://evil.example.com/not-a-cdn", video_meta: { definition: "720p", codec_type: "bytevc1", vwidth: 720, vheight: 1282, size: 3705817 }, encrypt_info: { encrypt: true, kid: "6af0" } },
+    { main_url: `${CDN}?480`, video_meta: { definition: "480p", codec_type: "bytevc1", vwidth: 480, vheight: 854 }, encrypt_info: { encrypt: true, kid: "6af0" } },
     { main_url: `${CDN}?360h264`, video_meta: { definition: "360p", codec_type: "h264", vwidth: 360, vheight: 640 }, encrypt_info: { encrypt: false } },
   ],
 };

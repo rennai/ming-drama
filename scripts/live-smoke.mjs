@@ -2,7 +2,7 @@
  * 真实上游冒烟：官网目录、榜单、题材、搜索、分集、详情、
  * 取链（含至少 1 部剧的 1 集可播放直链）、官方签名库线路取非公开集
  * 并解密核对，逐项实测。
- * 输出 docs/live-smoke-report.md。HTTP 200 空正文属于已知风控——记录原始响应并标「环境阻塞」，
+ * 输出 .smoke-live/report.md（已被 .gitignore 忽略）。HTTP 200 空正文属于已知风控——记录原始响应并标「环境阻塞」，
  * 该项不计通过、不阻塞其余验收；其余上游失败按缺陷处理。
  *
  * 运行：node scripts/live-smoke.mjs（直接调用取源层真实实现，不经应用服务器）
@@ -282,26 +282,12 @@ async function main() {
     if (signer instanceof SignerClient) signer.stop();
   }
 
-  // 8. App 签名链尝试（多档画质线路；如实记录）
-  try {
-    const { attemptAppPlayUrl } = require("./ts-require.cjs").appLine;
-    const app = await attemptAppPlayUrl(playableFound ? "" : "", 1000).catch(() => null);
-    void app;
-  } catch {
-    /* 忽略 */
-  }
-  // App 线已在上面的取链流程中尝试过（adapter.playLink 的顺序：签名库线路 → 官网直链 → 官网公开兜底 → App 线），此处记录结论
-  const appLineNote = rows.find((r) => r.item === "取链(官网直链)");
-  if (appLineNote?.detail.includes("360p")) {
-    record("取链(App 签名链·多档画质)", "环境阻塞", "签名族不可字节级重构的成员按规格尝试后未获上游放行;官网直链线正常(单档 H.264),详见 docs/decisions.md");
-  }
-
   // 汇总
   const pass = rows.filter((r) => r.status === "通过").length;
   const blocked = rows.filter((r) => r.status === "环境阻塞").length;
   const defects = rows.filter((r) => r.status === "缺陷").length;
   const now = new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16).replace("T", " ");
-  const md = `# 真实上游冒烟报告 — docs/live-smoke-report.md
+  const md = `# 真实上游冒烟报告 — .smoke-live/report.md
 
 执行时间: ${now}(本地时间)
 执行方式: node scripts/live-smoke.mjs(直连红果官网线上环境,不经应用服务器)
@@ -317,11 +303,12 @@ ${rows.map((r, i) => `| ${i + 1} | ${r.item} | ${r.status} | ${r.detail} |`).joi
 
 - 「环境阻塞」= 上游间歇风控(HTTP 200 空正文/签名未放行等,源仓库 issue #130 记录在案)或官方未暴露匿名数据;保存原始响应于 .smoke-live/raw/(不入库)。该项不计通过,亦不阻塞其余验收。
 - 「缺陷」= 非风控的上游失败,需要修复;本次执行缺陷数 ${defects}。
-- 取链线路（按尝试顺序）: ①外部签名服务线路（可选插件，不内置于本公开仓库）——完整分集表与多档画质的播放模型,流是加密的、密钥随地址交给浏览器在本机解密(行为规格 §5、§12、§13);②官网直链——单档 360P H.264 明文,无 Referer 放行,页面标了「受保护播放」时它只是 10 秒试看流、不作整集使用;③官网公开兜底——公开集的整集 360P;④App 签名链——签名不可字节级重构(见 docs/decisions.md),实际取不到。前面某条线路未安装、熔断或失败时自动落到下一条;外部签名服务未配置时,官网不公开的集不可播(分集列表里标明原因)。
+- 取链线路（按尝试顺序）: ①外部签名服务线路（可选插件，不内置于本公开仓库）——完整分集表与多档画质的播放模型,流是加密的、密钥随地址交给浏览器在本机解密(行为规格 §5、§12、§13);②官网直链——单档 360P H.264 明文,无 Referer 放行,页面标了「受保护播放」时它只是 10 秒试看流、不作整集使用;③官网公开兜底——公开集的整集 360P。前面某条线路未安装、熔断或失败时自动落到下一条;外部签名服务未配置时,官网不公开的集不可播(分集列表里标明原因)。
 - 本报告为一次性真实环境实测记录;固定数据模式(自动化测试)不访问网络。
 `;
-  writeFileSync(path.join(root, "docs", "live-smoke-report.md"), md);
-  console.log(`\n报告已写入 docs/live-smoke-report.md — 通过 ${pass} / 阻塞 ${blocked} / 缺陷 ${defects}`);
+  const reportPath = path.join(root, ".smoke-live", "report.md");
+  writeFileSync(reportPath, md);
+  console.log(`\n报告已写入 .smoke-live/report.md — 通过 ${pass} / 阻塞 ${blocked} / 缺陷 ${defects}`);
   if (defects > 0) process.exit(2);
 }
 
