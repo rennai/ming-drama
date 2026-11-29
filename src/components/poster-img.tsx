@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, type CSSProperties, type MouseEventHandler } from "react";
+import { useEffect, useLayoutEffect, useRef, type CSSProperties, type MouseEventHandler } from "react";
+
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
 /**
  * 全站封面图（0001 计划 §2.6）：懒加载 + 异步解码 + 无 Referer + 破图兜底。
@@ -31,14 +33,26 @@ export function PosterImg({ src, alt, priority = false, className, style, onClic
   const imgRef = useRef<HTMLImageElement | null>(null);
   const effectiveSrc = !src ? PLACEHOLDER_SRC : src;
 
-  // 水合前已失败的图不会再派发 error：挂载/换图后检查一次 complete && naturalWidth===0 兜底换占位
-  useEffect(() => {
+  // 在首帧绘制前根据真实加载态维护 data-loading（不走 React className/state，避免父组件重渲染覆盖）：
+  //  - 仍在下载：挂 data-loading="1"，由外层 .cv 显示整卡流光占位，图就绪后平滑淡入；
+  //  - 命中浏览器缓存（complete && naturalWidth > 0）：直接呈现无闪烁；
+  //  - 水合前已失败（complete && naturalWidth === 0）：兜底换透明占位。
+  useIsomorphicLayoutEffect(() => {
     const el = imgRef.current;
     if (!el) return;
-    if (el.complete && el.naturalWidth === 0 && el.getAttribute("src") !== PLACEHOLDER_SRC) {
-      el.setAttribute("src", PLACEHOLDER_SRC);
+    if (!src) {
+      delete el.dataset.loading;
+      return;
     }
-  }, [effectiveSrc]);
+    if (el.complete) {
+      delete el.dataset.loading;
+      if (el.naturalWidth === 0 && el.getAttribute("src") !== PLACEHOLDER_SRC) {
+        el.setAttribute("src", PLACEHOLDER_SRC);
+      }
+    } else {
+      el.dataset.loading = "1";
+    }
+  }, [src, effectiveSrc]);
 
   return (
     // eslint-disable-next-line @next/next/no-img-element
@@ -54,9 +68,13 @@ export function PosterImg({ src, alt, priority = false, className, style, onClic
       className={className}
       style={style}
       onClick={onClick}
+      onLoad={(e) => {
+        delete e.currentTarget.dataset.loading;
+      }}
       onError={(e) => {
         // 破图兜底：直接换内联透明占位地址（不经 React state，重渲染不丢）；key 保证换图后重置
         const el = e.currentTarget;
+        delete el.dataset.loading;
         if (el.getAttribute("src") !== PLACEHOLDER_SRC) el.setAttribute("src", PLACEHOLDER_SRC);
       }}
     />

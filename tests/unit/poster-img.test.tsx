@@ -74,4 +74,17 @@ describe("PosterImg", () => {
     rerender(<PosterImg src="/b.jpg" alt="剧名" />);
     expect((screen.getByAltText("剧名") as HTMLImageElement).getAttribute("src")).toBe("/b.jpg");
   });
+
+  it("下载期间标记 data-loading，load 后移除且同图重渲染不会误加回", () => {
+    const { rerender } = render(<PosterImg src="/cover.jpg" alt="加载中剧" />);
+    const img = screen.getByAltText("加载中剧") as HTMLImageElement;
+    expect(img.dataset.loading).toBe("1");
+
+    fireEvent.load(img);
+    expect(img.dataset.loading).toBeUndefined();
+
+    // 同 src 父组件重渲染（如 alt/style 变更）不能把已加载完成的图重新标回 loading
+    rerender(<PosterImg src="/cover.jpg" alt="加载中剧" className="extra" />);
+    expect((screen.getByAltText("加载中剧") as HTMLImageElement).dataset.loading).toBeUndefined();
+  });
 });

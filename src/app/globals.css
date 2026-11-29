@@ -96,8 +96,8 @@ a{color:inherit;text-decoration:none}
 /* min-width:0：卡片是网格项，1fr 轨道默认最小取 min-content，长剧名(nowrap)会把列撑宽撑破视口 */
 .card{cursor:pointer;min-width:0}
 .card .cv{position:relative;border-radius:var(--radius-card);overflow:hidden;aspect-ratio:3/4;background:var(--bg-poster-placeholder)}
-.card .cv::after{content:'';position:absolute;left:0;right:0;bottom:0;height:36%;background:var(--media-scrim-card);pointer-events:none;z-index:1}
-.card .cv img{width:100%;height:100%;object-fit:cover}
+.card .cv:not(.skel)::after{content:'';position:absolute;left:0;right:0;bottom:0;height:36%;background:var(--media-scrim-card);pointer-events:none;z-index:1}
+.card .cv img{width:100%;height:100%;object-fit:cover;transition:opacity .22s ease}
 .epbdg{position:absolute;right:6px;bottom:6px;z-index:2;font-size:10.5px;line-height:1.2;padding:2px 6px;border-radius:var(--radius-xs);font-weight:600;color:var(--media-badge-text);background:var(--media-badge-bg);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);white-space:nowrap}
 .epbdg.up{background:var(--status-hot);color:var(--status-contrast);font-weight:700}
 .srcbdg{position:absolute;left:6px;top:6px;z-index:2;font-size:10px;line-height:1.2;padding:2px 6px;border-radius:var(--radius-xs);font-weight:600;color:var(--media-badge-text);background:var(--media-badge-bg);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);white-space:nowrap}
@@ -118,8 +118,8 @@ a{color:inherit;text-decoration:none}
 /* 继续观看卡片：3/4 竖版海报，视觉比例、圆角与字号对齐剧集列表 .card（窄屏单行横滑，宽屏列宽与 .grid 对齐） */
 .wcard{width:136px;flex:none;cursor:pointer;min-width:0}
 .wcard .cv{position:relative;border-radius:var(--radius-card);overflow:hidden;aspect-ratio:3/4;background:var(--bg-poster-placeholder)}
-.wcard .cv::after{content:'';position:absolute;left:0;right:0;bottom:0;height:36%;background:var(--media-scrim-card);pointer-events:none;z-index:1}
-.wcard .cv img{width:100%;height:100%;object-fit:cover}
+.wcard .cv:not(.skel)::after{content:'';position:absolute;left:0;right:0;bottom:0;height:36%;background:var(--media-scrim-card);pointer-events:none;z-index:1}
+.wcard .cv img{width:100%;height:100%;object-fit:cover;transition:opacity .22s ease}
 .wcard b{display:block;font-size:12px;margin:6px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .wcard>span{font-size:10.5px;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px}
 .wcard>span>span{white-space:nowrap}
@@ -507,7 +507,7 @@ a{color:inherit;text-decoration:none}
 
 /* 桌面指针：卡片封面悬停轻微放大与控件悬停反馈（静止态零像素差异） */
 @media (hover:hover) and (pointer:fine){
- .card .cv img,.wcard .cv img{transition:transform .28s cubic-bezier(.22,1,.36,1)}
+ .card .cv img,.wcard .cv img{transition:transform .28s cubic-bezier(.22,1,.36,1),opacity .22s ease}
  .card:hover .cv img,.wcard:hover .cv img{transform:scale(1.035)}
  .btn,.chip,.pg,.linkrow,.more{transition:border-color .15s ease,background-color .15s ease,color .15s ease}
  .btn:not(.pri):not(.danger):hover:not(:disabled),.chip:not(.on):hover,.pg:not(.on):hover,.linkrow:hover{border-color:var(--text-muted);background:var(--surface-hover)}
@@ -516,9 +516,15 @@ a{color:inherit;text-decoration:none}
 /* 通用按压回弹：仅按下瞬间生效 */
 .btn:active:not(:disabled),.chip:active,.bigplay:active,.tabbar button:active,.pvrail button:active{transform:scale(.97);transition:transform .1s ease}
 
-/* ================= 纯 CSS Shimmer 骨架屏（0002 §2.4）：无第三方依赖，深浅主题自适应 ================= */
-.skel{position:relative;overflow:hidden;background:var(--bg-surface);border-radius:var(--radius-md)}
-.skel::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(90deg,transparent,var(--bg-surface-elevated) 45%,var(--bg-surface-elevated) 55%,transparent);animation:md-shimmer 1.4s ease-in-out infinite}
+/* ================= 纯 CSS Shimmer 骨架屏与封面流光加载态：无第三方依赖，深浅主题自适应 ================= */
+.skel{position:relative;overflow:hidden;background:var(--skel-base);border-radius:var(--radius-md)}
+.card .cv.skel,.wcard .cv.skel{background:var(--skel-base);border-radius:var(--radius-card)}
+.lrow .thumb.skel{background:var(--skel-base)}
+.skel::after{content:'';position:absolute;inset:0;transform:translateX(-100%);background:linear-gradient(105deg,transparent 20%,var(--skel-shine) 50%,transparent 80%);animation:md-shimmer 1.5s cubic-bezier(.4,0,.2,1) infinite;pointer-events:none}
+/* 真实封面图下载中：整张海报区域显示统一底色与斜向流光（替换底部暗角 scrim），图就绪后平滑淡入 */
+.card .cv:has(> img[data-loading]),.wcard .cv:has(> img[data-loading]){background:var(--skel-base)}
+.card .cv:has(> img[data-loading])::after,.wcard .cv:has(> img[data-loading])::after{inset:0;height:auto;background:linear-gradient(105deg,transparent 20%,var(--skel-shine) 50%,transparent 80%);transform:translateX(-100%);animation:md-shimmer 1.5s cubic-bezier(.4,0,.2,1) infinite}
+.card .cv img[data-loading],.wcard .cv img[data-loading]{opacity:0}
 @keyframes md-shimmer{100%{transform:translateX(100%)}}
 /* 骨架网格基线与窄屏 .grid 同列数；宽屏列数随下方容器查询同步扩展 */
 .skel-hero{position:relative}
@@ -528,7 +534,7 @@ a{color:inherit;text-decoration:none}
 /* ================= prefers-reduced-motion: reduce 全局降级（0002 §2.5） =================
    关闭装饰性动画（扫光/进出场/悬停缩放），功能性状态切换保留但瞬时完成 */
 @media (prefers-reduced-motion: reduce){
-  .skel::after{animation:none!important}
+  .skel::after,.card .cv:has(> img[data-loading])::after,.wcard .cv:has(> img[data-loading])::after{animation:none!important}
   .md-hero-in,.toast,.modal,.modalbk,.sheetbk,.phud,.phud-top,.swipe-edge{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important}
   *,*::before,*::after{transition-duration:.01ms!important;transition-delay:0s!important}
 }

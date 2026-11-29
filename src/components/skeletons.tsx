@@ -17,7 +17,8 @@ export function CardGridSkeleton({ count = 12, style }: { count?: number; style?
       {Array.from({ length: count }, (_, i) => (
         <div className="card" key={i}>
           <div className="cv skel" />
-          <b className="skel" style={{ display: "block", height: 11, width: "72%", marginTop: 6 }} />
+          <b className="skel" style={{ display: "block", height: 12, width: "74%", marginTop: 7 }} />
+          <span className="skel" style={{ display: "block", height: 9, width: "42%", marginTop: 6 }} />
         </div>
       ))}
     </div>
