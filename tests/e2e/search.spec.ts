@@ -110,4 +110,128 @@ test.describe("搜索页状态闭环", () => {
       expect(overflow, `width=${width} 页面无横向溢出`).toBe(false);
     }
   });
+
+  test("多源搜索：精确命中跨源置顶、低相关默认折叠、来源 chip 筛选生效", async ({ page }) => {
+    await page.route("**/api/catalog/meta", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          sources: [
+            { id: "hongguo", label: "红果", enabled: true, core: true, channels: [], categories: [], sorts: [] },
+            { id: "xifan", label: "西饭", enabled: true, core: false, channels: [], categories: [], sorts: [] },
+          ],
+        }),
+      });
+    });
+    await page.route("**/api/search?*", async (route) => {
+      const url = new URL(route.request().url());
+      const src = url.searchParams.get("source");
+      if (src === "hongguo") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            query: "长夜将明",
+            groups: [
+              {
+                source: "hongguo",
+                sourceLabel: "红果",
+                hasMore: false,
+                items: [
+                  {
+                    id: "101",
+                    source: "hongguo",
+                    title: "无关推荐凑数剧A",
+                    cover: "/test-assets/posters/p01_shanhun.jpg",
+                    tags: ["甜宠"],
+                    status: "fin",
+                    updatedEps: 60,
+                    totalEps: 60,
+                    heat: "100万",
+                  },
+                  {
+                    id: "102",
+                    source: "hongguo",
+                    title: "长夜将明",
+                    cover: "/test-assets/posters/p03_changye.jpg",
+                    tags: ["悬疑"],
+                    status: "fin",
+                    updatedEps: 72,
+                    totalEps: 72,
+                    heat: "7800万",
+                  },
+                ],
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          query: "长夜将明",
+          groups: [
+            {
+              source: "xifan",
+              sourceLabel: "西饭",
+              hasMore: false,
+              items: [
+                {
+                  id: "xf:201",
+                  source: "xifan",
+                  title: "长夜将明",
+                  cover: "/test-assets/posters/p03_changye.jpg",
+                  tags: ["悬疑"],
+                  status: "fin",
+                  updatedEps: 72,
+                  totalEps: 72,
+                  heat: "1200万",
+                },
+                {
+                  id: "xf:202",
+                  source: "xifan",
+                  title: "豪门替嫁新娘",
+                  cover: "/test-assets/posters/p02_chongsheng.jpg",
+                  tags: ["豪门"],
+                  status: "fin",
+                  updatedEps: 80,
+                  totalEps: 80,
+                  heat: "50万",
+                },
+              ],
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.goto(`${BASE}/search`);
+    await page.fill(".sbig input", "长夜将明");
+    await page.click('.sbig > button:has-text("搜索")');
+
+    // 主区只显示 2 条精确命中（红果优先于西饭），卡片带来源角标
+    const primaryCards = page.locator(".body > .grid .card");
+    await expect(primaryCards).toHaveCount(2);
+    await expect(primaryCards.nth(0)).toContainText("长夜将明");
+    await expect(primaryCards.nth(0).locator(".srcbdg")).toHaveText("红果");
+    await expect(primaryCards.nth(1).locator(".srcbdg")).toHaveText("西饭");
+
+    // 2 条凑数剧默认折叠在「更多相关推荐」中
+    await expect(page.locator(".srel .grid")).toHaveCount(0);
+    const toggle = page.locator(".srel-btn");
+    await expect(toggle).toContainText("更多相关推荐（2 部）");
+    await toggle.click();
+    await expect(page.locator(".srel .grid .card")).toHaveCount(2);
+    await expect(toggle).toContainText("收起相关推荐（2 部）");
+
+    // 来源筛选 chip：切到「西饭」只看西饭 1 条精确 + 1 条折叠推荐
+    await page.locator('.frow .chip:has-text("西饭")').click();
+    await expect(page.locator(".body > .grid .card")).toHaveCount(1);
+    await expect(page.locator(".body > .grid .card").first().locator(".srcbdg")).toHaveText("西饭");
+    await expect(page.locator(".srel-btn")).toContainText("更多相关推荐（1 部）");
+    await expect(page.locator(".srel .grid")).toHaveCount(0);
+  });
 });

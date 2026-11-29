@@ -1,15 +1,16 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { recordNonPlayPath, SiteShell } from "@/components/shell";
 import { Card } from "@/components/cards";
 import { Ic } from "@/components/icons";
 import { useToast } from "@/components/providers";
 import { api } from "@/lib/client";
+import { countPrimaryInGroup, rankSearchGroups } from "@/lib/search-rank";
 import { buildSearchQuery, parseSearchQ } from "@/lib/url-params";
 import { CardGridSkeleton } from "@/components/skeletons";
-import type { SearchGroup, SeriesSummary } from "@/lib/source/types";
+import type { SearchGroup } from "@/lib/source/types";
 
 /**
  * 搜索（design.md §5.4）：多来源并发逐源上屏、搜索历史、热门搜索、联想词、链接/ID 粘贴解析。
@@ -37,6 +38,10 @@ function SearchInner() {
   const [history, setHistory] = useState<string[]>([]);
   const [hotwords, setHotwords] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
+  /** 结果区当前选中的来源筛选（""=全部；仅多源模式展示） */
+  const [activeSource, setActiveSource] = useState("");
+  /** 是否展开底部「更多相关推荐」（默认收起） */
+  const [showRelated, setShowRelated] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   // 请求递增序号：连续快速搜索时旧响应过期抛弃，不覆盖新词的结果
   const reqIdRef = useRef(0);
@@ -75,6 +80,8 @@ function SearchInner() {
     setSub(word);
     setLoading(true);
     setGroups([]);
+    setActiveSource("");
+    setShowRelated(false);
     syncUrl(word);
     api.post("/api/me/search-history", { keyword: word }).catch(() => {});
     // 真·多来源并发逐源上屏（0003 §2.2）：每个来源独立请求，最快来源先出图不被慢源阻塞；
@@ -153,6 +160,8 @@ function SearchInner() {
     setSub("");
     setGroups([]);
     setPendingSources([]);
+    setActiveSource("");
+    setShowRelated(false);
     setLoading(false);
     syncUrl("");
     inputRef.current?.focus();
@@ -179,6 +188,8 @@ function SearchInner() {
       setSub("");
       setGroups([]);
       setPendingSources([]);
+      setActiveSource("");
+      setShowRelated(false);
       setLoading(false);
     }, 0);
     return () => clearTimeout(t);
@@ -205,13 +216,37 @@ function SearchInner() {
         setSub("");
         setGroups([]);
         setPendingSources([]);
+        setActiveSource("");
+        setShowRelated(false);
         setLoading(false);
       }
       syncUrl("");
     }
   };
 
-  const res: SeriesSummary[] = groups.flatMap((g) => g.items);
+  const multiSource = sources.length > 1 || groups.length > 1;
+  // 多来源列表顺序（用于顶部来源筛选 chip，固定模式单源不渲染）
+  const sourceTabs = useMemo(() => {
+    if (sources.length > 0) return sources;
+    return groups.map((g) => ({ id: g.source, label: g.sourceLabel }));
+  }, [sources, groups]);
+
+  // 全部源聚合排序：在途时不降级兜底，避免慢源返回精确匹配前先闪现快源的无关推荐
+  const allRanked = useMemo(
+    () => rankSearchGroups(sub, groups, { fallbackToAll: !loading }),
+    [sub, groups, loading],
+  );
+
+  // 当前视图（全部 / 指定来源）的主结果与折叠推荐
+  const view = useMemo(() => {
+    if (!activeSource) return allRanked;
+    const scoped = groups.filter((g) => g.source === activeSource);
+    return rankSearchGroups(sub, scoped, { fallbackToAll: !loading && allRanked.usedFallback });
+  }, [activeSource, allRanked, groups, sub, loading]);
+
+  const activeSourcePending = Boolean(activeSource && pendingSources.includes(activeSource));
+  const activeGroup = activeSource ? groups.find((g) => g.source === activeSource) : null;
+  const isViewLoading = activeSource ? activeSourcePending : loading;
   const hot = hotwords.slice(0, 5);
   const trimmedQ = q.trim();
   const sugg = trimmedQ
@@ -328,37 +363,116 @@ function SearchInner() {
         </>
       ) : (
         <>
-          {/* 快源先出图（0003 审查 P0-4）：骨架只在「搜索中且尚无任何结果」时显示 */}
-          {loading && res.length === 0 && (
+          {/* 多来源筛选栏（单源固定模式不显示，与原型同构） */}
+          {multiSource && (
+            <div className="frow" style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className={"chip" + (activeSource === "" ? " on" : "")}
+                onClick={() => {
+                  setActiveSource("");
+                  setShowRelated(false);
+                }}
+              >
+                全部{!loading || allRanked.primary.length > 0 ? ` ${allRanked.primary.length}` : ""}
+              </button>
+              {sourceTabs.map((src) => {
+                const isPending = pendingSources.includes(src.id);
+                const g = groups.find((x) => x.source === src.id);
+                const suffix = isPending
+                  ? " 搜索中…"
+                  : g?.failed
+                    ? " 失败"
+                    : g
+                      ? ` ${allRanked.usedFallback ? g.items.length : countPrimaryInGroup(sub, g)}`
+                      : "";
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    className={"chip" + (activeSource === src.id ? " on" : "")}
+                    onClick={() => {
+                      setActiveSource(src.id);
+                      setShowRelated(false);
+                    }}
+                  >
+                    {src.label}
+                    {suffix}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          {/* 快源先出图（0003 审查 P0-4）：骨架只在「搜索中且尚无任何高相关结果」时显示 */}
+          {isViewLoading && view.primary.length === 0 && (
             <CardGridSkeleton count={6} style={{ marginTop: 12 }} />
           )}
-          {res.length > 0 && (
+          {view.primary.length > 0 && (
             <div className="grid" style={{ marginTop: 12 }}>
-              {res.map((d) => (
-                <Card key={`${d.source}-${d.id}`} d={d} />
+              {view.primary.map((r) => (
+                <Card
+                  key={`${r.item.source}-${r.item.id}`}
+                  d={r.item}
+                  sourceLabel={multiSource ? r.sourceLabel : undefined}
+                />
               ))}
             </div>
           )}
-          {!loading && res.length === 0 && (
+          {!isViewLoading && view.primary.length === 0 && (
             <div className="dimnote" style={{ marginTop: 12 }}>
-              {groups.some((g) => g.failed) ? "部分来源失败;没有找到相关剧集" : "没有找到相关剧集"}
+              {view.related.length > 0
+                ? "该来源无精确匹配结果，可展开下方相关推荐查看"
+                : activeGroup?.failed
+                  ? "该来源搜索失败"
+                  : !activeSource && groups.some((g) => g.failed)
+                    ? "部分来源失败;没有找到相关剧集"
+                    : "没有找到相关剧集"}
             </div>
           )}
-          <div className="frow" style={{ marginTop: 14 }}>
-            {groups.map((g) => (
-              <span key={g.source} className="dimnote">
-                {g.sourceLabel}: {g.failed ? "失败" : `${g.items.length} 条`}
-              </span>
-            ))}
-            {pendingSources.map((sid) => {
-              const label = sources.find((x) => x.id === sid)?.label ?? sid;
-              return (
-                <span key={sid} className="dimnote">
-                  {label}: 搜索中…
+          {/* 低相关/上游凑数推荐默认折叠（方案 B），用户可按需展开 */}
+          {view.related.length > 0 && (!isViewLoading || view.primary.length > 0) && (
+            <div className="srel">
+              <button
+                type="button"
+                className="srel-btn"
+                aria-expanded={showRelated}
+                onClick={() => setShowRelated((v) => !v)}
+              >
+                <span>
+                  {showRelated ? "收起相关推荐" : "更多相关推荐"}（{view.related.length} 部）
                 </span>
-              );
-            })}
-          </div>
+                <Ic n={showRelated ? "chevron-up" : "chevron-down"} s={14} />
+              </button>
+              {showRelated && (
+                <div className="grid" style={{ marginTop: 12 }}>
+                  {view.related.map((r) => (
+                    <Card
+                      key={`${r.item.source}-${r.item.id}`}
+                      d={r.item}
+                      sourceLabel={multiSource ? r.sourceLabel : undefined}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {!multiSource && (
+            <div className="frow" style={{ marginTop: 14 }}>
+              {groups.map((g) => (
+                <span key={g.source} className="dimnote">
+                  {g.sourceLabel}: {g.failed ? "失败" : `${g.items.length} 条`}
+                </span>
+              ))}
+              {pendingSources.map((sid) => {
+                const label = sources.find((x) => x.id === sid)?.label ?? sid;
+                return (
+                  <span key={sid} className="dimnote">
+                    {label}: 搜索中…
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </>
       )}
     </SiteShell>

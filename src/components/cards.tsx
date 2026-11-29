@@ -32,16 +32,19 @@ export function Badge({ d }: { d: SeriesSummary }) {
 export function Card({
   d,
   solo,
+  sourceLabel,
 }: {
   d: SeriesSummary;
   go?: (path: string) => void;
   solo?: boolean;
+  sourceLabel?: string;
 }) {
   // 原生 <Link prefetch={false}>（0003 §2.5）：真实链接语义 + 右键/中键新开；CSS 保持 .card 布局零像素变化
   return (
     <Link className="card" href={withSource(`/series/${d.id}`, d.source)} prefetch={false}>
       <div className="cv">
         <PosterImg src={d.cover} alt={d.title} />
+        {sourceLabel && <span className="srcbdg">{sourceLabel}</span>}
         <Badge d={d} />
         {solo && <span className="bdg solo">独播</span>}
       </div>
