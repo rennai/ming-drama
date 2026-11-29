@@ -1,6 +1,7 @@
 import { getConfigSnapshot } from "../config";
 import type { SourceAdapter } from "./adapter";
-import type { ChannelDef } from "./types";
+import type { CatalogResult, ChannelDef } from "./types";
+import { TtlCache } from "./ttl-cache";
 import { FixedDataAdapter } from "./fixtures";
 import { adapter as hongguoAdapter } from "./hongguo";
 import { adapter as xifanAdapter } from "./xifan";
@@ -13,7 +14,25 @@ import { adapter as overseasAdapter } from "./overseas";
  * 固定数据模式只返回固定实现。
  */
 
-const g = globalThis as unknown as { __mingdramaAdapters?: SourceAdapter[] };
+const CATALOG_STALE_MS = 3 * 60_000;
+const CATALOG_TTL_MS = 20 * 60_000;
+const CATALOG_CAPACITY = 200;
+
+const g = globalThis as unknown as {
+  __mingdramaAdapters?: SourceAdapter[];
+  __mingdramaCatalogCache?: TtlCache<CatalogResult>;
+};
+
+function getCatalogCache(): TtlCache<CatalogResult> {
+  if (!g.__mingdramaCatalogCache) {
+    g.__mingdramaCatalogCache = new TtlCache<CatalogResult>(
+      CATALOG_TTL_MS,
+      CATALOG_CAPACITY,
+      CATALOG_STALE_MS,
+    );
+  }
+  return g.__mingdramaCatalogCache;
+}
 
 export function isFixedMode(): boolean {
   const v = process.env.MINGDRAMA_FIXED_DATA;
@@ -50,6 +69,24 @@ export function getAdapters(): SourceAdapter[] {
 /** 配置变更后失效缓存（管理后台保存时调用） */
 export function invalidateAdapters(): void {
   g.__mingdramaAdapters = undefined;
+  g.__mingdramaCatalogCache?.invalidate();
+}
+
+/**
+ * 统一服务端目录 SWR 缓存（覆盖红果/西饭/河马/海外源/自定义源）：
+ *  - 3 分钟新鲜期直接内存返回，3~20 分钟陈旧期秒返并后台静默刷新；
+ *  - 仅缓存非空且未失败的结果，避免上游瞬态抖动污染缓存；
+ *  - 固定数据模式直接穿透，避免干扰测试数据。
+ */
+export async function getCatalogCached(
+  adapter: SourceAdapter,
+  opts: { category: string; genre?: string; page: number; sort: "hot" | "new" },
+): Promise<CatalogResult> {
+  if (isFixedMode()) return adapter.catalog(opts);
+  const key = `${adapter.id}|${opts.category}|${opts.genre ?? ""}|${opts.sort}|${opts.page}`;
+  return getCatalogCache().get(key, () => adapter.catalog(opts), {
+    shouldCache: (r) => r.items.length > 0 && !r.failed,
+  });
 }
 
 export function getAdapter(sourceId?: string): SourceAdapter | null {

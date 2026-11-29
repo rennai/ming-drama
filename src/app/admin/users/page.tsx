@@ -6,6 +6,7 @@ import { SiteShell } from "@/components/shell";
 import { Modal } from "@/components/modal";
 import { useSession, useToast } from "@/components/providers";
 import { api } from "@/lib/client";
+import { clearCatalogCache } from "@/lib/catalog-cache";
 import {
   useReactTable,
   getCoreRowModel,
@@ -203,6 +204,7 @@ export default function AdminPage() {
         ...(patch.defaultQuality ? { default_quality: patch.defaultQuality } : {}),
       })
       .then((c) => {
+        if (patch.builtinSources) clearCatalogCache();
         setCfg(c);
         setDefQ(c.defaultQuality);
         setHotwordsDraft(c.hotwords.join(","));
@@ -259,6 +261,7 @@ export default function AdminPage() {
     api
       .post("/api/admin/custom-sources", { action: "add", name, api: url })
       .then(() => {
+        clearCatalogCache();
         setCsName("");
         setCsApi("");
         return loadCfg();
@@ -558,7 +561,10 @@ export default function AdminPage() {
                             setBusyKey(`cs:toggle:${cs.id}`);
                             api
                               .post("/api/admin/custom-sources", { action: "toggle", id: cs.id })
-                              .then(loadCfg)
+                              .then(() => {
+                                clearCatalogCache();
+                                return loadCfg();
+                              })
                               .then(() => toast(cs.enabled ? "已停用" : "已启用"))
                               .catch((e) => toast(e.message ?? "操作失败"))
                               .finally(() => setBusyKey(null));
@@ -685,6 +691,7 @@ export default function AdminPage() {
                 action: "remove",
                 id: modal.source.id,
               });
+              clearCatalogCache();
               await loadCfg();
               toast("已删除自定义源");
               setModal(null);
@@ -942,6 +949,7 @@ function EditSourceForm({
     api
       .post("/api/admin/custom-sources", { action: "update", id: source.id, name: n, api: a })
       .then(() => {
+        clearCatalogCache();
         toast("已更新自定义源");
         onDone();
       })

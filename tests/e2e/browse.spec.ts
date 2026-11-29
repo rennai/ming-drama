@@ -155,6 +155,57 @@ test.describe("找剧页筛选", () => {
     await expect(page.locator(".pgbar .pg.on")).toHaveText("1");
   });
 
+  test("切换未缓存频道时显示骨架屏而非半透明旧列表，切回已访问频道秒开不重复发请求", async ({ page }) => {
+    await page.goto(`${BASE}/browse`);
+    await expect(page.locator(".grid .card").first()).toBeVisible();
+
+    let catalogHits = 0;
+    let releaseComic!: () => void;
+    const comicGate = new Promise<void>((r) => {
+      releaseComic = r;
+    });
+    await page.route("**/api/catalog?*", async (route) => {
+      catalogHits++;
+      if (decodeURIComponent(route.request().url()).includes("category=comic-drama")) {
+        await comicGate;
+      }
+      await route.continue();
+    });
+
+    // 切到未缓存的「漫剧」频道：立即切换为骨架屏，旧列表完全卸载不再响应悬停/点击
+    await row(page, "频道").locator(".chip", { hasText: /^漫剧$/ }).click();
+    await expect(page.locator(".grid-skel")).toBeVisible();
+    await expect(page.locator(".grid")).toHaveCount(0);
+    // 骨架海报扫光伪元素必须铺满整张封面（不能被 .card .cv::after 的 36% 底部黑渐变覆盖）
+    const skelMetrics = await page.evaluate(() => {
+      const cv = document.querySelector(".grid-skel .card .cv.skel")!;
+      const cvRect = cv.getBoundingClientRect();
+      const after = getComputedStyle(cv, "::after");
+      return {
+        cvHeight: cvRect.height,
+        afterHeight: parseFloat(after.height),
+        afterBg: after.backgroundImage,
+      };
+    });
+    expect(Math.abs(skelMetrics.afterHeight - skelMetrics.cvHeight)).toBeLessThanOrEqual(2);
+    expect(skelMetrics.afterBg).toContain("linear-gradient(105deg");
+
+    releaseComic();
+    await expect(page.locator(".grid .card").first()).toBeVisible();
+    expect(catalogHits).toBe(1);
+
+    // 切回已访问过的「AI」频道：命中前端共享缓存直接上屏，不发重复接口请求
+    await row(page, "频道").locator(".chip", { hasText: /^AI$/ }).click();
+    await expect(page.locator(".grid .card").first()).toBeVisible();
+    await expect(page.locator(".grid-skel")).toHaveCount(0);
+    expect(catalogHits).toBe(1);
+
+    // 再切回「漫剧」同样零请求秒开
+    await row(page, "频道").locator(".chip", { hasText: /^漫剧$/ }).click();
+    await expect(page.locator(".grid .card").first()).toBeVisible();
+    expect(catalogHits).toBe(1);
+  });
+
   test("详情接口按 ?source= 选来源；来源不存在时明确报错", async ({ page }) => {
     const ok = await page.request.get(`${BASE}/api/series/2?source=hongguo`);
     expect(ok.status()).toBe(200);

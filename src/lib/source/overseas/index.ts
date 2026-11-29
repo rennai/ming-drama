@@ -8,6 +8,7 @@ import type {
   SeriesSummary,
 } from "../types";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
+import { TtlCache } from "../ttl-cache";
 
 /**
  * 海外源 ReelShort（行为规格 docs/source-spec.md §10；design.md §5.3「海外源」单一入口）。
@@ -15,6 +16,8 @@ import { assertPublicHttpUrl } from "@/lib/media-guard";
  */
 
 const HOST = "https://www.reelshort.com";
+/** 首页书架列表服务端切片分页大小，避免单次向浏览器返回 100 张封面造成加载与渲染卡顿 */
+const PAGE_SIZE = 30;
 
 interface NextDataShape {
   props?: { pageProps?: Record<string, unknown> };
@@ -65,6 +68,8 @@ class ReelshortAdapter implements SourceAdapter {
   site = "https://www.reelshort.com";
   /** 缓存每部剧的 chapterId 列表（按集号 1-based 索引），避免取链把集号误当 chapterId */
   private chapterMap = new Map<string, (string | number)[]>();
+  /** 首页书架列表缓存（3min 新鲜 / 20min SWR）：翻页切片直接复用同一份数据 */
+  private shelfCache = new TtlCache<SeriesSummary[]>(20 * 60_000, 4, 3 * 60_000);
   available(): boolean {
     return true;
   }
@@ -82,11 +87,20 @@ class ReelshortAdapter implements SourceAdapter {
     if (!res.ok) throw new Error(`RS_HTTP_${res.status}`);
     return extractNextData(await res.text());
   }
-  async catalog(_opts: { category: string; page: number }): Promise<CatalogResult> {
-    const data = await this.page("/");
-    const pp = (data?.props?.pageProps ?? {}) as { webInfo?: { bookShelfList?: RsItem[] } };
-    const items = (pp.webInfo?.bookShelfList ?? []).slice(0, 100).map(norm).filter((s) => s.title);
-    return { items, page: 1, hasMore: false, source: this.id };
+  async catalog(opts: { category: string; page: number }): Promise<CatalogResult> {
+    const all = await this.shelfCache.get(
+      "shelf",
+      async () => {
+        const data = await this.page("/");
+        const pp = (data?.props?.pageProps ?? {}) as { webInfo?: { bookShelfList?: RsItem[] } };
+        return (pp.webInfo?.bookShelfList ?? []).slice(0, 100).map(norm).filter((s) => s.title);
+      },
+      { shouldCache: (list) => list.length > 0 },
+    );
+    const page = Math.max(1, opts.page);
+    const start = (page - 1) * PAGE_SIZE;
+    const items = all.slice(start, start + PAGE_SIZE);
+    return { items, page, hasMore: start + PAGE_SIZE < all.length, source: this.id };
   }
   async search(q: string): Promise<SearchGroup> {
     const data = await this.page(`/search?keywords=${encodeURIComponent(q)}`);

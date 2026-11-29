@@ -7,10 +7,19 @@ import { Card } from "@/components/cards";
 import { Ic } from "@/components/icons";
 import { useToast } from "@/components/providers";
 import { api } from "@/lib/client";
+import {
+  catalogCacheKey,
+  fetchCatalogMeta,
+  readCatalogList,
+  readCatalogMeta,
+  readGenreMap,
+  writeCatalogList,
+  writeGenres,
+  type CatalogMeta,
+} from "@/lib/catalog-cache";
 import { pickDefaultChannel } from "@/lib/channel";
 import { buildBrowseQuery, parseBrowseParams, type BrowseParams } from "@/lib/url-params";
 import { CardGridSkeleton } from "@/components/skeletons";
-import type { SourceEntry } from "@/lib/source";
 import type { CatalogResult, FilterOption, SeriesSummary } from "@/lib/source/types";
 
 /**
@@ -20,17 +29,15 @@ import type { CatalogResult, FilterOption, SeriesSummary } from "@/lib/source/ty
  *  - 扁平来源（如西饭/河马）：直接显示题材行；选项超过 20 项默认单行横滑，可一键展开/收起
  *  - 筛选/翻页状态与 URL 双向同步（?channel/?genre/?st/?sort/?page，默认值省略）：
  *    进详情再返回状态保留；站内再次带参数跳转本页时响应式生效
+ *  - 缓存命中 0ms 瞬切（支持 SWR 后台刷新）；未命中直接切骨架屏，不再留半透明旧卡片
  */
 
-interface Meta {
-  sources: SourceEntry[];
-}
-
-/** 最近一次取回的列表；key 是它对应的请求标识 */
+/** 最近一次网络取回的列表；key 是它对应的请求标识 */
 interface CatalogList {
   key: string;
   items: SeriesSummary[];
   hasMore: boolean;
+  failed?: boolean;
 }
 
 /** URL 状态中要写入地址栏的字段 */
@@ -52,7 +59,7 @@ function BrowseInner() {
   const toast = useToast();
   const searchParams = useSearchParams();
 
-  const [meta, setMeta] = useState<Meta | null>(null);
+  const [meta, setMeta] = useState<CatalogMeta | null>(() => readCatalogMeta());
   const [init] = useState(() => parseBrowseParams(searchParams));
   const [source, setSource] = useState(init.source);
   const [channel, setChannel] = useState(init.channel);
@@ -62,15 +69,27 @@ function BrowseInner() {
   const [sort, setSort] = useState(init.sort);
   const [page, setPage] = useState(init.page);
   const [genresExpanded, setGenresExpanded] = useState(false);
-  /** 动态题材缓存（按 source:channel 存，切回已访问频道无需闪烁） */
-  const [genreMap, setGenreMap] = useState<Record<string, FilterOption[]>>({});
-  // 标识对不上当前请求=正在取（旧列表先变淡显示）
+  /** 动态题材缓存（初始化自共享模块缓存，详情返回/切回频道零闪烁） */
+  const [genreMap, setGenreMap] = useState<Record<string, FilterOption[]>>(() => readGenreMap());
+  // 最近一次网络返回的列表；未匹配当前 listKey 时优先读共享内存缓存，仍未命中则展示骨架屏
   const [result, setResult] = useState<CatalogList | null>(null);
+  const [retryNonce, setRetryNonce] = useState(0);
 
   useEffect(() => {
+    if (meta) return;
+    let stale = false;
     // 取不到元信息时仍按默认来源出列表，只是没有筛选项
-    api.get<Meta>("/api/catalog/meta").then(setMeta).catch(() => setMeta({ sources: [] }));
-  }, []);
+    fetchCatalogMeta()
+      .then((m) => {
+        if (!stale) setMeta(m);
+      })
+      .catch(() => {
+        if (!stale) setMeta({ sources: [] });
+      });
+    return () => {
+      stale = true;
+    };
+  }, [meta]);
 
   // URL → 页面状态：挂载后与站内带参跳转（router.push 到 /browse?…）时响应式生效。
   // 用户本页操作写入的同值参数再解析回来与 state 相同，setState 同值由 React 跳过，无额外渲染。
@@ -149,46 +168,68 @@ function BrowseInner() {
   const sortKey = sorts.includes(sort) ? sort : "hot";
   const reqCategory = activeChannel ? activeChannel.id : activeSub;
   const reqGenre = activeChannel ? activeSub : "";
-  const listKey = `${activeSource}|${reqCategory}|${reqGenre}|${sortKey}|${page}`;
+  const listKey = catalogCacheKey({
+    source: activeSource,
+    category: reqCategory,
+    genre: reqGenre,
+    sort: sortKey,
+    page,
+  });
+
+  // 同步命中共享内存缓存：切回已访问来源/题材或详情返回时 0ms 上屏，不经过骨架屏
+  const activeData = useMemo<CatalogList | null>(() => {
+    if (result?.key === listKey) return result;
+    const hit = meta ? readCatalogList(listKey) : null;
+    if (!hit) return null;
+    return { key: listKey, items: hit.entry.items, hasMore: hit.entry.hasMore };
+  }, [meta, listKey, result]);
 
   useEffect(() => {
     // 等来源元信息就绪再取列表，避免先按不适用的选项多打一次请求
     if (!meta) return;
+    const hit = readCatalogList(listKey);
+    // 新鲜缓存直接复用，不再发请求；陈旧缓存（stale=true）则先展示旧数据，后台静默刷新
+    if (hit && !hit.stale) return;
     const q = new URLSearchParams({ page: String(page), sort: sortKey, source: activeSource });
     if (reqCategory) q.set("category", reqCategory);
     if (reqGenre) q.set("genre", reqGenre);
     // 先发的请求通过 AbortController 真实中止，后返回的过期响应一并丢弃
     let stale = false;
     const ctrl = new AbortController();
-    api.get<CatalogResult>(`/api/catalog?${q}`, { signal: ctrl.signal })
+    api
+      .get<CatalogResult>(`/api/catalog?${q}`, { signal: ctrl.signal })
       .then((r) => {
         if (stale) return;
+        writeCatalogList(listKey, r);
         if (r.genres?.length && dynamicKey) {
+          writeGenres(dynamicKey, r.genres);
           setGenreMap((prev) => ({ ...prev, [dynamicKey]: r.genres! }));
         }
-        setResult({ key: listKey, items: r.items, hasMore: r.hasMore });
+        // 后台 SWR 静默刷新失败或返回空时保留已有旧数据，避免把已展示列表闪空
+        if (hit && (r.failed || r.items.length === 0)) return;
+        setResult({ key: listKey, items: r.items, hasMore: r.hasMore, failed: r.failed });
       })
       .catch(() => {
-        if (!stale && !ctrl.signal.aborted) setResult({ key: listKey, items: [], hasMore: false });
+        if (stale || ctrl.signal.aborted || hit) return;
+        setResult({ key: listKey, items: [], hasMore: false, failed: true });
       });
     return () => {
       stale = true;
       ctrl.abort();
     };
-  }, [meta, activeSource, reqCategory, reqGenre, sortKey, page, listKey, dynamicKey]);
+  }, [meta, activeSource, reqCategory, reqGenre, sortKey, page, listKey, dynamicKey, retryNonce]);
 
-  // 取列表期间旧列表变淡，避免点了像没反应
-  const hasMore = result?.hasMore ?? false;
-  const loading = result?.key !== listKey;
+  const hasMore = activeData?.hasMore ?? false;
+  const loading = activeData === null;
 
   const list = useMemo(
     () =>
-      (result?.items ?? []).filter(
+      (activeData?.items ?? []).filter(
         (d) =>
           st === "全部" ||
           (!d.statusUnknown && (st === "完结" ? d.status === "fin" : d.status === "serial")),
       ),
-    [result, st],
+    [activeData, st],
   );
 
   const openSourceSite = () => {
@@ -354,15 +395,29 @@ function BrowseInner() {
           )}
         </div>
       </div>
-      {/* 首次加载（元信息与列表均未返回）显示骨架；已有列表切筛选保持旧列表淡出提示 */}
-      {result === null ? (
+      {/* 未命中缓存的加载态直接展示同构骨架屏（不再把旧列表变淡悬停误导） */}
+      {loading ? (
         <CardGridSkeleton count={12} />
-      ) : !loading && result && result.items.length > 0 && list.length === 0 && st !== "全部" ? (
+      ) : activeData.failed && activeData.items.length === 0 ? (
+        <div className="emptyhint">
+          <span>列表加载失败，可稍后重试</span>
+          <button
+            className="btn sm"
+            style={{ marginLeft: 10 }}
+            onClick={() => {
+              setResult(null);
+              setRetryNonce((n) => n + 1);
+            }}
+          >
+            重试
+          </button>
+        </div>
+      ) : activeData.items.length > 0 && list.length === 0 && st !== "全部" ? (
         <div className="emptyhint">当前页没有「{st}」剧集，可切换状态或翻页查看</div>
-      ) : !loading && result && list.length === 0 ? (
+      ) : list.length === 0 ? (
         <div className="emptyhint">暂无剧集，可切换来源或筛选条件重试</div>
       ) : (
-        <div className="grid" style={loading ? { opacity: 0.45 } : undefined}>
+        <div className="grid">
           {list.map((d) => (
             <Card key={`${d.source}-${d.id}`} d={d} />
           ))}

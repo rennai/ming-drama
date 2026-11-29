@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Ic } from "@/components/icons";
 import { PosterImg } from "@/components/poster-img";
 import { useToast } from "@/components/providers";
@@ -29,7 +29,7 @@ export function Badge({ d }: { d: SeriesSummary }) {
   );
 }
 
-export function Card({
+export const Card = memo(function Card({
   d,
   solo,
   sourceLabel,
@@ -59,7 +59,7 @@ export function Card({
       </span>
     </Link>
   );
-}
+});
 
 export interface HistRowLike {
   seriesId: string;

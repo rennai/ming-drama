@@ -46,6 +46,10 @@ export interface CatalogResult {
   source: SourceId;
   /** 当前频道动态支持的题材选项（如红果官网 selectorList） */
   genres?: FilterOption[];
+  /** 上游获取失败降级标记（/api/catalog 捕获上游异常时下发） */
+  failed?: boolean;
+  /** 上游失败原因说明 */
+  message?: string;
 }
 
 export interface PublicData {

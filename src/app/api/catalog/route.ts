@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { jsonError, withAuth } from "@/lib/api";
 import { pickDefaultChannel } from "@/lib/channel";
-import { getAdapter } from "@/lib/source";
+import { getAdapter, getCatalogCached } from "@/lib/source";
 
 const querySchema = z.object({
   category: z.string().optional(),
@@ -27,7 +27,7 @@ export const GET = withAuth(async ({ req }) => {
     adapter.categories()[0] ||
     "ai-drama";
   try {
-    const result = await adapter.catalog({
+    const result = await getCatalogCached(adapter, {
       category: effectiveCategory,
       genre: genre || undefined,
       page,

@@ -256,6 +256,41 @@ describe("海外源（ReelShort）", () => {
     expect(extractNextData(html)?.props?.pageProps).toEqual({ ok: 1 });
   });
 
+  it("catalog 按每页 30 条服务端切片分页，翻页复用缓存不重复抓首页", async () => {
+    const shelf = Array.from({ length: 65 }, (_, i) => ({
+      bookId: `bk-${i + 1}`,
+      bookName: `Drama ${i + 1}`,
+      cover: `https://img.example/${i + 1}.jpg`,
+      totalChapter: 40,
+    }));
+    fetchMock.mockImplementation(async () =>
+      new Response(
+        `<html><script id="__NEXT_DATA__" type="application/json">${JSON.stringify({
+          props: { pageProps: { webInfo: { bookShelfList: shelf } } },
+        })}</script></html>`,
+      ),
+    );
+
+    const p1 = await overseas.catalog({ category: "", page: 1, sort: "hot" });
+    expect(p1.items).toHaveLength(30);
+    expect(p1.items[0]?.id).toBe("bk-1");
+    expect(p1.hasMore).toBe(true);
+    expect(p1.page).toBe(1);
+
+    const p2 = await overseas.catalog({ category: "", page: 2, sort: "hot" });
+    expect(p2.items).toHaveLength(30);
+    expect(p2.items[0]?.id).toBe("bk-31");
+    expect(p2.hasMore).toBe(true);
+
+    const p3 = await overseas.catalog({ category: "", page: 3, sort: "hot" });
+    expect(p3.items).toHaveLength(5);
+    expect(p3.items[0]?.id).toBe("bk-61");
+    expect(p3.hasMore).toBe(false);
+
+    // 三页共用一次首页抓取
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("playLink 使用 detail 中的真实 chapterId 而非集号", async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes("/movie/x-")) {

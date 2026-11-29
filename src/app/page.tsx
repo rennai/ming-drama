@@ -8,32 +8,25 @@ import { CardGridSkeleton, HeroSkeleton } from "@/components/skeletons";
 import { Ic } from "@/components/icons";
 import { PosterImg } from "@/components/poster-img";
 import { api } from "@/lib/client";
+import {
+  catalogCacheKey,
+  fetchCatalogMeta,
+  readCatalogList,
+  readCatalogMeta,
+  writeCatalogList,
+  writeGenres,
+} from "@/lib/catalog-cache";
 import { resolveHomeTabs, type HomeTab } from "@/lib/channel";
-import type { SourceEntry } from "@/lib/source";
 import type { CatalogResult, SeriesSummary } from "@/lib/source/types";
 import type { watchHistory } from "@/lib/db/schema";
 
 type HistRow = typeof watchHistory.$inferSelect;
 
-interface Meta {
-  sources: SourceEntry[];
-}
-
-/** 频道元信息与热播榜单内存缓存（TTL 60s）：重返首页或快切 Tab 即时上屏，不重复打接口 */
-const BOARD_TTL_MS = 60_000;
-const boardCache = new Map<string, { items: SeriesSummary[]; ts: number }>();
-let metaCache: { tabs: HomeTab[]; defaultTab: string; ts: number } | null = null;
-
-function readMetaCache(): { tabs: HomeTab[]; defaultTab: string } | null {
-  if (!metaCache || Date.now() - metaCache.ts > BOARD_TTL_MS) return null;
-  return { tabs: metaCache.tabs, defaultTab: metaCache.defaultTab };
-}
-
-function readBoardCache(cat: string): SeriesSummary[] | null {
-  if (!cat) return null;
-  const hit = boardCache.get(cat);
-  if (!hit || Date.now() - hit.ts > BOARD_TTL_MS) return null;
-  return hit.items;
+function resolveCachedMeta(): { sourceId: string; tabs: HomeTab[]; defaultTab: string } | null {
+  const meta = readCatalogMeta();
+  if (!meta || meta.sources.length === 0) return null;
+  const first = meta.sources[0]!;
+  return { sourceId: first.id, ...resolveHomeTabs(first) };
 }
 
 export default function HomePage() {
@@ -43,16 +36,20 @@ export default function HomePage() {
   const [activeIdx, setActiveIdx] = useState(0);
 
   const [hist, setHist] = useState<HistRow[]>([]);
-  // 惰性初始化：二次进入（重挂载）时直接从 60s 内存缓存恢复，避免 Hero 与热播网格闪烁
-  const [tabs, setTabs] = useState<HomeTab[]>(() => readMetaCache()?.tabs ?? []);
-  const [board, setBoard] = useState(() => readMetaCache()?.defaultTab ?? "");
+  // 惰性初始化：二次进入（重挂载）或与找剧页互切时直接从共享内存缓存恢复，避免 Hero 与热播网格闪烁
+  const [initMeta] = useState(() => resolveCachedMeta());
+  const [sourceId, setSourceId] = useState(() => initMeta?.sourceId ?? "hongguo");
+  const [tabs, setTabs] = useState<HomeTab[]>(() => initMeta?.tabs ?? []);
+  const [board, setBoard] = useState(() => initMeta?.defaultTab ?? "");
   const [heroPool, setHeroPool] = useState<SeriesSummary[]>(() => {
-    const def = readMetaCache()?.defaultTab ?? "";
-    return readBoardCache(def) ?? [];
+    if (!initMeta?.defaultTab) return [];
+    const key = catalogCacheKey({ source: initMeta.sourceId, category: initMeta.defaultTab });
+    return readCatalogList(key)?.entry.items ?? [];
   });
   const [items, setItems] = useState<SeriesSummary[]>(() => {
-    const def = readMetaCache()?.defaultTab ?? "";
-    return readBoardCache(def) ?? [];
+    if (!initMeta?.defaultTab) return [];
+    const key = catalogCacheKey({ source: initMeta.sourceId, category: initMeta.defaultTab });
+    return readCatalogList(key)?.entry.items ?? [];
   });
   // 首次加载未完成前显示骨架；缓存命中时惰性初始化已有数据，不闪骨架
   const [boardLoaded, setBoardLoaded] = useState(false);
@@ -62,22 +59,21 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    if (readMetaCache()) return;
+    if (readCatalogMeta()) return;
     let stale = false;
-    api
-      .get<Meta>("/api/catalog/meta")
+    fetchCatalogMeta()
       .then((r) => {
         if (stale) return;
-        const resolved = resolveHomeTabs(r.sources[0]);
-        if (r.sources.length > 0) {
-          metaCache = { ...resolved, ts: Date.now() };
-        }
+        const first = r.sources[0] ?? null;
+        const resolved = resolveHomeTabs(first);
+        const sid = first?.id ?? "hongguo";
+        setSourceId(sid);
         setTabs(resolved.tabs);
         setBoard((prev) => prev || resolved.defaultTab);
-        const cached = readBoardCache(resolved.defaultTab);
+        const cached = readCatalogList(catalogCacheKey({ source: sid, category: resolved.defaultTab }));
         if (cached) {
-          setItems((prev) => (prev.length > 0 ? prev : cached));
-          setHeroPool((prev) => (prev.length > 0 ? prev : cached));
+          setItems((prev) => (prev.length > 0 ? prev : cached.entry.items));
+          setHeroPool((prev) => (prev.length > 0 ? prev : cached.entry.items));
         }
       })
       .catch(() => {
@@ -91,21 +87,23 @@ export default function HomePage() {
     };
   }, []);
 
-  // 切 Tab：优先命中短期内存缓存即时上屏（事件回调内 setState）；未命中时 effect 拉取
+  // 切 Tab：优先命中共享内存缓存即时上屏（事件回调内 setState）；未命中时 effect 拉取
   const switchBoard = (k: string) => {
     if (k === board) return;
     setBoard(k);
-    const cached = readBoardCache(k);
+    const cached = readCatalogList(catalogCacheKey({ source: sourceId, category: k }));
     if (cached) {
-      setItems(cached);
-      setHeroPool((prev) => (prev.length > 0 ? prev : cached));
+      setItems(cached.entry.items);
+      setHeroPool((prev) => (prev.length > 0 ? prev : cached.entry.items));
     }
   };
 
   useEffect(() => {
     if (!board) return;
-    // 缓存命中时已在惰性初始化/切换回调里上屏，不再发请求
-    if (readBoardCache(board)) return;
+    const key = catalogCacheKey({ source: sourceId, category: board });
+    const cached = readCatalogList(key);
+    // 新鲜命中时已在惰性初始化/切换回调里上屏，不再发请求；陈旧命中（stale=true）则后台静默刷新
+    if (cached && !cached.stale) return;
     // stale 标记 + AbortController 双保险：快切 Tab 时旧请求真实取消、旧响应不覆盖新 Tab
     let stale = false;
     const ctrl = new AbortController();
@@ -113,11 +111,11 @@ export default function HomePage() {
       .get<CatalogResult>(`/api/catalog?category=${encodeURIComponent(board)}&page=1`, { signal: ctrl.signal })
       .then((r) => {
         if (stale) return;
-        // 仅非空列表写入缓存，避免上游瞬态空响应被缓存 60s
-        if (r.items.length > 0) {
-          boardCache.set(board, { items: r.items, ts: Date.now() });
+        writeCatalogList(key, r);
+        if (r.genres?.length) writeGenres(`${sourceId}:${board}`, r.genres);
+        if (!cached || r.items.length > 0) {
+          setItems(r.items);
         }
-        setItems(r.items);
         // 首次成功加载后锁定 Hero 焦点池（默认频道前 5 部），后续切 Tab 不污染 Hero
         setHeroPool((prev) => (prev.length > 0 ? prev : r.items));
       })
@@ -130,7 +128,7 @@ export default function HomePage() {
       stale = true;
       ctrl.abort();
     };
-  }, [board]);
+  }, [board, sourceId]);
 
   const isFixed = process.env.NEXT_PUBLIC_FIXED_DATA === "1";
   const heroThumbs = heroPool.slice(0, 5);
