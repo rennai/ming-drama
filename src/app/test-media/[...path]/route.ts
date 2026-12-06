@@ -5,7 +5,7 @@ import { isFixedData } from "@/lib/env";
 
 /**
  * 固定数据模式的本地测试视频（供播放/下载 e2e 用；生产 404）。
- * 文件由测试脚本用 ffmpeg 生成到 MINGDRAMA_DATA_DIR/media/。
+ * 文件由 tests/global-setup.ts 从仓库内置资产 tests/assets/mingdrama-test.mp4 复制到 MINGDRAMA_DATA_DIR/media/。
  */
 export async function GET(
   _req: NextRequest,
