@@ -87,6 +87,9 @@ jobs:
           tags: mingdrama:scan
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # runner 层含 apt 安全补丁升级，层输入不变会被 gha 缓存冻结导致补丁失效，每次构建强制重建该阶段
+          no-cache-filters: |
+            runner
 
       - name: Scan image with Trivy (HIGH & CRITICAL, fixable)
         uses: aquasecurity/trivy-action@v0.36.0
@@ -108,6 +111,9 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+          # 与上方扫描构建同理：runner 层不走缓存，保证 Debian 安全补丁随每次发版刷新
+          no-cache-filters: |
+            runner
 
       - name: Prepare GitHub Release notes
         id: notes
