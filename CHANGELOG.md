@@ -18,7 +18,7 @@
 - e2e 测试视频改为直接复制内置资产，移除 ffmpeg 死代码回退。
 - 生产依赖审计修复：`argon2 → cross-env` 传递依赖 `cross-spawn` 经 pnpm override 升至 7.1.2，消除 1 个 critical + 2 个 high 供应链漏洞（Windows 命令注入），发版流水线安全审计关卡恢复通过。
 - 发版流水线修复：ghcr 构建的 gha 层缓存会冻结 runner 层 apt 安全补丁（如 zlib1g CVE-2026-85091 修复版未生效），现每次发版强制重建 runner 阶段，Debian 安全补丁随发版刷新。
-- 发版流水线 Actions 全面升级至 Node 24 运行时版本（checkout v7 / setup-node v7 / pnpm-action-setup v6 / docker login·build·metadata·buildx v4–v7），消除 Node 20 弃用警告。
+- 发版流水线 Actions 全面升级至 Node 24 运行时版本（checkout v7 / setup-node v7 / pnpm-action-setup v6 / docker login·build·metadata·buildx v4–v7 / gh-release v3），消除 Node 20 弃用警告。
 
 ## [0.3.0] - 2026-11-29
 
