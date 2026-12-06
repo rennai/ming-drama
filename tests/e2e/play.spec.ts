@@ -386,4 +386,22 @@ test.describe("播放页交互与布局", () => {
     expect(Math.abs(portraitSize.w - 390)).toBeLessThanOrEqual(2);
     expect(Math.abs(portraitSize.h - 844)).toBeLessThanOrEqual(2);
   });
+
+  test("窄屏播放页顶栏提供「详情」按钮，从首页继续观看进入也能直达剧集详情页", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile", "移动端专属用例");
+
+    // 从首页「继续观看」直接进入播放页（此时返回钮回到首页而非详情页）
+    await page.waitForSelector(".wcard");
+    await page.locator(".wcard").first().click();
+    await page.waitForURL(/\/play\/([^/]+)\/\d+/);
+    const sid = new URL(page.url()).pathname.split("/")[2]!;
+
+    const detailBtn = page.locator('.pvtop button[aria-label="详情"]');
+    await expect(detailBtn).toBeVisible();
+    await expect(detailBtn).toContainText("详情");
+
+    await detailBtn.click();
+    await page.waitForURL(new RegExp(`/series/${sid}$`));
+    await expect(page.locator(".mhero")).toBeVisible();
+  });
 });

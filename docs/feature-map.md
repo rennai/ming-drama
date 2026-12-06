@@ -204,7 +204,7 @@
 ### /play/[sid]/[ep]（播放，隐藏页）
 | 控件 | 行为 | 测试 |
 |---|---|---|
-| 返回（pvtop/svtop） | 回详情或来源页 | visual play@390 PASS |
+| 返回 / 详情（pvtop/svtop） | 回来源页；窄屏顶栏右侧「详情」按钮直达剧集详情 | e2e play；visual play@390 PASS |
 | 右列：收藏/下载/选集/倍速（循环切换）/清晰度（循环切换） | 即时操作或选集面板 | visual 交互态 play-sheet/speed/quality |
 | 进度条（可拖拽）+时间 | seek | visual play@390 PASS |
 | 宽屏 svbar：播放/上一集/下一集/倍速/清晰度/音量/PiP/全屏 | 控制 | visual play@1280 |

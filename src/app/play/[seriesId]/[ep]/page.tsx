@@ -2158,14 +2158,14 @@ export default function PlayPage() {
                   >
                     {softFailed ? "重试播放" : play.error ? "重试解密" : "重试取链"}
                   </button>
-                  <button className="btn" onClick={() => pushTo(`/series/${sid}`)}>
+                  <button className="btn" onClick={openDetail}>
                     返回详情
                   </button>
                 </div>
               </div>
             )}
 
-            {/* 窄屏顶栏（自动连播常驻开启，不再放开关） */}
+            {/* 窄屏顶栏（左侧返回来源，右侧直达剧集详情） */}
             <div
               ref={pvTopRef}
               className={"pvtop" + (uiVis ? "" : " hide")}
@@ -2180,6 +2180,9 @@ export default function PlayPage() {
               <span className="t">
                 {detail?.summary.title ?? ""} · 第 {cur} 集{isLockedEp ? "(锁定)" : ""}
               </span>
+              <button className="dt" onClick={openDetail} aria-label="详情">
+                详情 <Ic n="chevron-right" s={12} />
+              </button>
             </div>
 
             {/* 宽屏顶栏（自动连播与预热常驻开启，仅保留返回、标题与侧栏折叠图标） */}
