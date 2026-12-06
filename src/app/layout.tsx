@@ -32,12 +32,12 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-/** 首帧同步初始化明暗模式与 theme-color，避免浅色/播放页在服务端偏好加载前闪色（FOUC） */
-const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("mingdrama:theme")||"system";var l=t==="light"||(t==="system"&&window.matchMedia("(prefers-color-scheme: light)").matches);var p=location.pathname.indexOf("/play")===0;var root=document.documentElement;root.dataset.mode=l?"light":"dark";if(p)root.dataset.play="1";else delete root.dataset.play;var c=p?"#000000":(l?"#f5f4f0":"#0a0a0d");var sync=function(){document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content=c;});};sync();document.addEventListener("DOMContentLoaded",sync,{once:true});}catch(e){}})();`;
+/** 首帧同步初始化明暗模式、字号尺度与 theme-color，避免浅色/大字/播放页在服务端偏好加载前闪动（FOUC） */
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("mingdrama:theme")||"system";var l=t==="light"||(t==="system"&&window.matchMedia("(prefers-color-scheme: light)").matches);var s=localStorage.getItem("mingdrama:scale");var p=location.pathname.indexOf("/play")===0;var root=document.documentElement;root.dataset.mode=l?"light":"dark";root.dataset.scale=s==="large"?"large":"normal";if(p)root.dataset.play="1";else delete root.dataset.play;var c=p?"#000000":(l?"#f5f4f0":"#0a0a0d");var sync=function(){document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content=c;});};sync();document.addEventListener("DOMContentLoaded",sync,{once:true});}catch(e){}})();`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="zh-CN" data-theme="amber" data-mode="dark" suppressHydrationWarning>
+    <html lang="zh-CN" data-theme="amber" data-mode="dark" data-scale="normal" suppressHydrationWarning>
       <head>
         <script id="theme-init" dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>

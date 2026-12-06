@@ -531,7 +531,7 @@ export default function AdminPage() {
                           <span
                             style={{
                               fontWeight: 500,
-                              fontSize: 11,
+                              fontSize: "var(--fs-xs)",
                               color: cs.enabled ? "var(--status-ok)" : "var(--text-muted)",
                             }}
                           >
@@ -900,7 +900,7 @@ function ConfirmDeleteModal({
 
   return (
     <>
-      <div style={{ fontSize: 13, lineHeight: 1.6, color: "var(--text-secondary)" }}>{message}</div>
+      <div style={{ fontSize: "var(--fs-base)", lineHeight: 1.6, color: "var(--text-secondary)" }}>{message}</div>
       <div className="modal-ft">
         <button type="button" className="btn ghost" onClick={onCancel}>
           取消

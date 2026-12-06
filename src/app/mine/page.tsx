@@ -39,15 +39,12 @@ export default function MinePage() {
   return (
     <SiteShell>
       <div style={{ paddingTop: 12 }}>
-        <div
-          className="lrow"
-          style={{ background: "var(--bg-surface)", border: "1px solid var(--border-subtle)", borderRadius: 12, padding: "12px 14px", marginBottom: 12 }}
-        >
-          <span className="mava" style={{ width: 44, height: 44, fontSize: 18 }}>
+        <div className="lrow mine-card">
+          <span className="mava mine-ava">
             {(me?.user.name ?? "明").slice(0, 1)}
           </span>
           <div className="li">
-            <b style={{ fontSize: 15 }}>{me?.user.name}</b>
+            <b className="mine-name">{me?.user.name}</b>
             <div className="m2">
               <span>{isAdmin ? "超级管理员 · 自托管私人站" : "用户 · 自托管私人站"}</span>
             </div>

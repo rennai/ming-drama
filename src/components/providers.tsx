@@ -15,6 +15,7 @@ import { api, type Me, type Prefs } from "@/lib/client";
 /** 全局 Provider：Toast + 会话/个人偏好上下文 */
 
 const THEME_STORAGE_KEY = "mingdrama:theme";
+const SCALE_STORAGE_KEY = "mingdrama:scale";
 
 function readCachedTheme(): Prefs["theme"] | null {
   try {
@@ -33,6 +34,23 @@ function writeCachedTheme(theme: Prefs["theme"]) {
   }
 }
 
+function readCachedScale(): Prefs["uiScale"] | null {
+  try {
+    const v = window.localStorage.getItem(SCALE_STORAGE_KEY);
+    return v === "normal" || v === "large" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedScale(scale: Prefs["uiScale"]) {
+  try {
+    window.localStorage.setItem(SCALE_STORAGE_KEY, scale);
+  } catch {
+    /* 隐私模式或存储受限时忽略 */
+  }
+}
+
 const ToastCtx = createContext<(msg: string) => void>(() => {});
 export const useToast = () => useContext(ToastCtx);
 
@@ -45,6 +63,7 @@ interface SessionCtx {
 
 const emptyPrefs: Prefs = {
   theme: "system",
+  uiScale: "normal",
   defaultQuality: "auto",
   speedStep: 0.5,
   downloadTemplate: "{剧名}/第{集}集-{标题}",
@@ -87,8 +106,10 @@ export function Providers({ children }: { children: ReactNode }) {
     api.get<Me>("/api/auth/me").then(setMe).catch(() => {});
     api.get<{ prefs: Prefs }>("/api/me/prefs")
       .then((r) => {
-        setPrefsState(r.prefs);
+        const uiScale: Prefs["uiScale"] = r.prefs.uiScale === "large" ? "large" : "normal";
+        setPrefsState({ ...r.prefs, uiScale });
         writeCachedTheme(r.prefs.theme);
+        writeCachedScale(uiScale);
         setPrefsSynced(true);
       })
       .catch(() => {});
@@ -101,6 +122,10 @@ export function Providers({ children }: { children: ReactNode }) {
         writeCachedTheme(patch.theme);
         setPrefsSynced(true);
       }
+      if (patch.uiScale) {
+        writeCachedScale(patch.uiScale);
+        setPrefsSynced(true);
+      }
       api.put("/api/me/prefs", patch).catch((e) => {
         show(e?.message ?? "偏好保存失败");
       });
@@ -108,16 +133,20 @@ export function Providers({ children }: { children: ReactNode }) {
     [show],
   );
 
-  // 明暗模式与路由级 theme-color：跟随系统 / 浅 / 深，播放页切换纯黑 #000000 消除亮暗断层
+  // 明暗模式、字号尺度与路由级 theme-color：跟随系统 / 浅 / 深，播放页切换纯黑 #000000 消除亮暗断层
   useEffect(() => {
     const root = document.documentElement;
     const activeTheme = prefsSynced ? prefs.theme : (readCachedTheme() ?? prefs.theme);
+    const activeScale: Prefs["uiScale"] = prefsSynced
+      ? (prefs.uiScale ?? "normal")
+      : (readCachedScale() ?? prefs.uiScale ?? "normal");
     const isPlay = pathname?.startsWith("/play") ?? false;
     const apply = () => {
       const dark =
         activeTheme === "dark" ||
         (activeTheme === "system" && !window.matchMedia("(prefers-color-scheme: light)").matches);
       root.dataset.mode = dark ? "dark" : "light";
+      root.dataset.scale = activeScale;
       if (isPlay) root.dataset.play = "1";
       else delete root.dataset.play;
       const themeColor = isPlay ? "#000000" : dark ? "#0a0a0d" : "#f5f4f0";
@@ -129,7 +158,7 @@ export function Providers({ children }: { children: ReactNode }) {
     const mq = window.matchMedia("(prefers-color-scheme: light)");
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [prefs.theme, prefsSynced, pathname]);
+  }, [prefs.theme, prefs.uiScale, prefsSynced, pathname]);
 
   return (
     <ToastCtx.Provider value={show}>

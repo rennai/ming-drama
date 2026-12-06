@@ -6,7 +6,7 @@ import { Modal } from "@/components/modal";
 import { useSession, useToast } from "@/components/providers";
 import { api } from "@/lib/client";
 
-/** 个人设置（design.md §5.10）：外观（主题）/ 播放 / 下载 / 通知 / 账号 */
+/** 个人设置（design.md §5.10）：外观（主题/字号大小）/ 播放 / 下载 / 通知 / 账号 */
 
 export default function SettingsPage() {
   const toast = useToast();
@@ -56,6 +56,23 @@ export default function SettingsPage() {
                   key={o.v}
                   className={"chip" + (prefs.theme === o.v ? " on" : "")}
                   onClick={() => setPrefs({ theme: o.v })}
+                >
+                  {o.n}
+                </button>
+              )),
+            )}
+            {row(
+              "字号大小",
+              (
+                [
+                  { v: "normal", n: "标准" },
+                  { v: "large", n: "大字" },
+                ] as const
+              ).map((o) => (
+                <button
+                  key={o.v}
+                  className={"chip" + ((prefs.uiScale ?? "normal") === o.v ? " on" : "")}
+                  onClick={() => setPrefs({ uiScale: o.v })}
                 >
                   {o.n}
                 </button>
@@ -229,7 +246,7 @@ export default function SettingsPage() {
             ] as [string, string][]
           ).map(([k, n]) => (
             <div className="setrow" key={k} style={{ padding: "7px 0" }}>
-              <span className="sk" style={{ width: 90 }}>
+              <span className="sk" style={{ width: "var(--sk-w)" }}>
                 {n}
               </span>
               <input

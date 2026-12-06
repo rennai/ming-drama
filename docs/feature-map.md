@@ -111,7 +111,7 @@
 
 | # | 功能点 | 实现位置 | 测试 | 桌面入口 | 移动入口 |
 |---|---|---|---|---|---|
-| F-50 | 外观：主题(跟随/浅/深)（语言切换与海报大小已于 2026-11-28 删除，decisions #68） | src/components/providers.tsx(theme 应用)+settings 页；主题令牌组深色为基线、浅色经 html.theme-light 统一翻转（decisions #57） | tests/visual/visual.spec.ts › 交互态 settings-theme-chip；手工验收：主题切换即时生效 | 侧栏「个人设置」 | 「我的」→「个人设置」 |
+| F-50 | 外观：主题(跟随/浅/深)、字号大小(标准/大字)（语言切换与海报大小已于 2026-11-28 删除，decisions #68） | src/components/providers.tsx(theme/uiScale 应用)+settings 页+tokens.css 尺度令牌；经 html[data-mode] / html[data-scale] 统一驱动 | tests/e2e/security.spec.ts › 主题与字号档位切换及防闪 | 侧栏「个人设置」 | 「我的」→「个人设置」 |
 | F-51 | 播放：默认清晰度/倍速步长/快捷键自定义 | src/app/api/me/prefs/route.ts；settings 页播放面板；play 页面板 | tests/visual/visual.spec.ts › 36 默认态(settings)；手工验收：改默认清晰度后新取链生效 | 设置 › 播放 | 同 |
 | F-52 | 下载：文件命名模板 | settings 页下载面板 → prefs.downloadTemplate | tests/unit/filename.test.ts | 设置 › 下载 | 同 |
 | F-53 | 账号：修改昵称/密码、登出所有设备 | src/app/api/me/{profile,password}/route.ts；settings 账号面板 | tests/e2e/security.spec.ts › 会话失效(登出相关)；手工验收 | 设置 › 账号 | 同 |
@@ -239,7 +239,8 @@
 ### /settings（个人设置）
 | 控件 | 行为 | 测试 |
 |---|---|---|
-| 主题 chips（跟随系统/浅/深） | 外观即时生效 | visual 交互态 settings-theme-chip |
+| 主题 chips（跟随系统/浅/深） | 外观即时生效 | e2e 主题与防闪用例 |
+| 字号大小 chips（标准/大字） | 移动端/桌面字号与按钮尺度切换，刷新首帧同步不闪动 | e2e 字号档位与防闪用例 |
 | 默认清晰度/倍速步长 chips | 播放偏好 | visual settings@390 |
 | ★ 快捷键自定义抽屉 | 改键持久化 | 手工验收 |
 | 文件命名模板输入 | 模板保存 | unit 模板用例 |

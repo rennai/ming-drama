@@ -881,4 +881,71 @@ test.describe("全站核心交互修复回归（设置/历史/收藏）", () => 
     await page.click('.setrow .chip:has-text("跟随系统")');
     await page.waitForTimeout(200);
   });
+
+  test("字号档位（标准/大字）切换、服务端持久化、首帧防闪与移动端基线生效", async ({ page }, testInfo) => {
+    const isMobile = testInfo.project.name === "mobile";
+    await page.goto(`${BASE}/login`);
+    await page.fill(".lcard input >> nth=0", "aming");
+    await page.fill(".lcard input[type=password]", "ming-drama-admin");
+    await page.click(".btnin");
+    await page.waitForURL(`${BASE}/`, { timeout: 15000 });
+
+    // 移动端默认「标准」档已升级字号（剧名 ≥14px、底栏文字 ≥12px）且无横向溢出
+    if (isMobile) {
+      await page.waitForSelector(".grid .card b");
+      const mobileBase = await page.evaluate(() => ({
+        cardTitle: parseFloat(getComputedStyle(document.querySelector(".grid .card b")!).fontSize),
+        tabFont: parseFloat(getComputedStyle(document.querySelector(".tabbar button")!).fontSize),
+        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      }));
+      expect(mobileBase.cardTitle).toBeGreaterThanOrEqual(14);
+      expect(mobileBase.tabFont).toBeGreaterThanOrEqual(12);
+      expect(mobileBase.overflow).toBe(false);
+    }
+
+    // 接口默认返回 uiScale: "normal"，非法值返回 400
+    const initialPrefs = await (await page.request.get(`${BASE}/api/me/prefs`)).json();
+    expect(initialPrefs.prefs.uiScale).toBe("normal");
+    const badRes = await page.request.put(`${BASE}/api/me/prefs`, { data: { uiScale: "huge" } });
+    expect(badRes.status()).toBe(400);
+
+    await page.goto(`${BASE}/settings`);
+    await page.waitForSelector('.setrow .chip:has-text("大字")');
+    expect(await page.evaluate(() => document.documentElement.dataset.scale)).toBe("normal");
+
+    const normalSizes = await page.evaluate(() => ({
+      sk: parseFloat(getComputedStyle(document.querySelector(".setrow .sk")!).fontSize),
+      chip: parseFloat(getComputedStyle(document.querySelector(".setrow .chip")!).fontSize),
+    }));
+
+    // 切换至「大字」：data-scale、localStorage、计算字号与服务端偏好同步生效，且无横向溢出
+    await page.click('.setrow .chip:has-text("大字")');
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.scale))
+      .toBe("large");
+    const largeMetrics = await page.evaluate(() => ({
+      cached: localStorage.getItem("mingdrama:scale"),
+      sk: parseFloat(getComputedStyle(document.querySelector(".setrow .sk")!).fontSize),
+      chip: parseFloat(getComputedStyle(document.querySelector(".setrow .chip")!).fontSize),
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    }));
+    expect(largeMetrics.cached).toBe("large");
+    expect(largeMetrics.sk).toBeGreaterThan(normalSizes.sk);
+    expect(largeMetrics.chip).toBeGreaterThan(normalSizes.chip);
+    expect(largeMetrics.overflow).toBe(false);
+
+    // 刷新页面：防闪脚本首帧即维持 large，且服务端偏好已持久化
+    await page.reload();
+    expect(await page.evaluate(() => document.documentElement.dataset.scale)).toBe("large");
+    await expect(page.locator('.setrow .chip.on:has-text("大字")')).toBeVisible();
+    const savedPrefs = await (await page.request.get(`${BASE}/api/me/prefs`)).json();
+    expect(savedPrefs.prefs.uiScale).toBe("large");
+
+    // 切回「标准」恢复测试用户初始状态
+    await page.click('.setrow .chip:has-text("标准")');
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.dataset.scale))
+      .toBe("normal");
+    expect(await page.evaluate(() => localStorage.getItem("mingdrama:scale"))).toBe("normal");
+  });
 });

@@ -117,6 +117,7 @@ export interface Me {
 
 export interface Prefs {
   theme: "system" | "light" | "dark";
+  uiScale: "normal" | "large";
   defaultQuality: string;
   speedStep: number;
   shortcuts?: Record<string, string>;

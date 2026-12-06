@@ -8,6 +8,7 @@ import { playerPrefs } from "@/lib/db/schema";
 
 const prefsSchema = z.object({
   theme: z.enum(["system", "light", "dark"]).optional(),
+  uiScale: z.enum(["normal", "large"]).optional(),
   defaultQuality: z.enum(["auto", "1080P", "720P"]).optional(),
   speedStep: z.coerce
     .number()
@@ -33,6 +34,7 @@ export const GET = withAuth(async ({ session }) => {
   return NextResponse.json({
     prefs: {
       theme: "system",
+      uiScale: "normal",
       defaultQuality: sysDefaultQuality,
       speedStep: 0.5,
       downloadTemplate: "{剧名}/第{集}集-{标题}",

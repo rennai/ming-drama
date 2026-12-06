@@ -18,6 +18,48 @@
   --radius-xl: 16px;
   --radius-pill: 99px;
 
+  /* 窄屏（<761px）标准档位字号与触控尺度（较旧版演示稿整体上调约 15%～20%，对齐主流短剧 App；
+     宽屏 ≥761px 在 globals.css 的 @container site 内覆写回桌面尺度） */
+  --fs-2xs: 12px;   /* 角标 / 底栏文字 / 播放侧轨文字 */
+  --fs-xs: 12.5px;  /* 卡片热度与标签 / 列表副文本 / 播放时间 / 分段说明 */
+  --fs-sm: 13.5px;  /* 筛选胶囊 / 次级按钮 / 简介 / 说明文字 / 字段标签 */
+  --fs-base: 14.5px;/* 剧卡标题 / 列表标题 / 入口行 / 设置项名 / 选集格 */
+  --fs-md: 15.5px;  /* 一级来源 Tab / 面板与弹层标题 / 主播放按钮 / 搜索按钮 */
+  --fs-lg: 18px;    /* 顶部页头标题 / 区块标题 h3 */
+  --fs-xl: 20px;    /* 窄屏详情页剧名 h2 */
+
+  --chip-py: 6px;
+  --chip-px: 14px;
+  --btn-py: 8px;
+  --btn-px: 16px;
+  --btn-sm-py: 6px;
+  --btn-sm-px: 13px;
+  --btn-sm-fs: 13px;
+  --bigplay-py: 12px;
+  --rowbtn-py: 10px;
+  --tab-ic: 21px;
+  --rail-btn: 42px;
+  --rail-ic: 19px;
+  --circle-btn: 38px;
+  --circle-ic: 18px;
+  --pvdt-h: 34px;
+  --pg-size: 36px;
+  --ep-min: 52px;
+  --ep-h: 40px;
+  --eg-h: 40px;
+  --wcard-w: 148px;
+  --thumb-w: 104px;
+  --sk-w: 96px;
+  --linkrow-py: 15px;
+  --setrow-py: 13px;
+  --sw-w: 40px;
+  --sw-h: 24px;
+  --sw-thumb: 18px;
+  --sw-shift: 16px;
+  --mava-size: 32px;
+  --mine-ava-size: 48px;
+  --inp-fs: 16px;
+
   /* 强调色自动派生 */
   --accent-tint: color-mix(in srgb, var(--accent) 8%, transparent);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);
@@ -146,4 +188,47 @@
   --toast-bg: rgba(0, 0, 0, 0.88);
   --toast-text: #ffffff;
   --toast-border: rgba(255, 255, 255, 0.14);
+}
+
+/* 「大字」档位（窄屏基线）：在标准档基础上再放大一档（约 +12%～15%），提升易读与触控舒适度 */
+html[data-scale="large"] {
+  --fs-2xs: 13.5px;
+  --fs-xs: 14px;
+  --fs-sm: 15px;
+  --fs-base: 16.5px;
+  --fs-md: 17.5px;
+  --fs-lg: 20px;
+  --fs-xl: 22.5px;
+
+  --chip-py: 8px;
+  --chip-px: 16px;
+  --btn-py: 10px;
+  --btn-px: 18px;
+  --btn-sm-py: 7px;
+  --btn-sm-px: 15px;
+  --btn-sm-fs: 14.5px;
+  --bigplay-py: 14px;
+  --rowbtn-py: 11.5px;
+  --tab-ic: 23px;
+  --rail-btn: 46px;
+  --rail-ic: 21px;
+  --circle-btn: 42px;
+  --circle-ic: 20px;
+  --pvdt-h: 38px;
+  --pg-size: 40px;
+  --ep-min: 60px;
+  --ep-h: 44px;
+  --eg-h: 44px;
+  --wcard-w: 160px;
+  --thumb-w: 112px;
+  --sk-w: 110px;
+  --linkrow-py: 17px;
+  --setrow-py: 15px;
+  --sw-w: 44px;
+  --sw-h: 26px;
+  --sw-thumb: 20px;
+  --sw-shift: 18px;
+  --mava-size: 36px;
+  --mine-ava-size: 54px;
+  --inp-fs: 17px;
 }

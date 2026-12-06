@@ -17,8 +17,8 @@ export function CardGridSkeleton({ count = 12, style }: { count?: number; style?
       {Array.from({ length: count }, (_, i) => (
         <div className="card" key={i}>
           <div className="cv skel" />
-          <b className="skel" style={{ display: "block", height: 12, width: "74%", marginTop: 7 }} />
-          <span className="skel" style={{ display: "block", height: 9, width: "42%", marginTop: 6 }} />
+          <b className="skel" style={{ display: "block", height: "var(--fs-base)", width: "74%", marginTop: 7 }} />
+          <span className="skel" style={{ display: "block", height: "var(--fs-xs)", width: "42%", marginTop: 6 }} />
         </div>
       ))}
     </div>
@@ -57,7 +57,7 @@ export function SeriesDetailSkeleton() {
           <div className="skel" style={{ height: 13, width: "40%", marginTop: 8 }} />
           <div className="epgrid skel-epgrid">
             {Array.from({ length: 20 }, (_, i) => (
-              <div key={i} className="skel" style={{ height: 34 }} />
+              <div key={i} className="skel" style={{ height: "var(--ep-h)" }} />
             ))}
           </div>
         </div>
@@ -74,11 +74,11 @@ export function ListRowsSkeleton({ count = 5 }: { count?: number }) {
         <div className="lrow" key={i}>
           <div className="thumb skel" />
           <div className="li">
-            <b className="skel" style={{ display: "block", height: 13, width: "62%" }} />
-            <div className="skel" style={{ height: 11, width: "45%", marginTop: 7 }} />
+            <b className="skel" style={{ display: "block", height: "var(--fs-base)", width: "62%" }} />
+            <div className="skel" style={{ height: "var(--fs-xs)", width: "45%", marginTop: 7 }} />
           </div>
           <div className="acts">
-            <div className="skel" style={{ height: 26, width: 72, borderRadius: 99 }} />
+            <div className="skel" style={{ height: 32, width: 72, borderRadius: 99 }} />
           </div>
         </div>
       ))}
