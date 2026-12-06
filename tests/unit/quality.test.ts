@@ -24,10 +24,14 @@ describe("清晰度选择策略（design.md §5.6）", () => {
     expect(selectVariant([v("360P", "h264")], "auto").variant?.quality).toBe("360P");
   });
 
-  it("固定 720P 有该档则精确选中", () => {
-    const r = selectVariant([v("1080P", "h264"), v("720P", "h264")], "720P");
+  it("固定 720P / 540P 有该档则精确选中", () => {
+    const r = selectVariant([v("1080P", "h264"), v("720P", "h264"), v("540P", "h264")], "720P");
     expect(r.variant?.quality).toBe("720P");
     expect(r.degraded).toBe(false);
+
+    const r540 = selectVariant([v("1080P", "h264"), v("720P", "h264"), v("540P", "h264")], "540P");
+    expect(r540.variant?.quality).toBe("540P");
+    expect(r540.degraded).toBe(false);
   });
 
   it("固定 720P 缺档时回退并标记 degraded", () => {

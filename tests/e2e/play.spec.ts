@@ -304,4 +304,86 @@ test.describe("播放页交互与布局", () => {
       })
       .toBe(false);
   });
+
+  test("详情页选择 720P 后点单集播放生效，且播放页 theme-color 切为纯黑", async ({ page }, testInfo) => {
+    const isMobile = testInfo.project.name === "mobile";
+    await page.goto(`${BASE}/series/2`);
+    await page.waitForSelector(".epgrid [data-ep='61']");
+
+    // 详情页非播放路由 theme-color 为深色画布色 #0a0a0d
+    const detailThemeColor = await page.evaluate(
+      () => document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content ?? "",
+    );
+    expect(detailThemeColor).toBe("#0a0a0d");
+
+    // 详情页点选 720P 分辨率
+    const chipScope = isMobile ? ".mact .qchips" : ".detail .lft .qchips";
+    const chip720 = page.locator(`${chipScope} .chip`, { hasText: "720P" });
+    await chip720.click();
+    await expect(chip720).toHaveClass(/\bon\b/);
+
+    // 监听取链请求，确认携带 quality: "720P"
+    const linkReqPromise = page.waitForRequest((req) => req.url().includes("/api/series/2/link") && req.method() === "POST");
+    await page.locator(".epgrid [data-ep='61']").click();
+    await page.waitForURL(/\/play\/2\/61$/);
+
+    const linkReq = await linkReqPromise;
+    expect(linkReq.postDataJSON()).toMatchObject({ ep: 61, quality: "720P" });
+
+    // 播放页清晰度按钮显示 720P
+    const qualBtn = isMobile
+      ? page.locator('.pvrail button[aria-label="切换清晰度"]')
+      : page.locator('.svacts button[aria-label="切换清晰度"]');
+    await expect(qualBtn).toContainText("720P");
+
+    // 播放页 theme-color 与根背景切为纯黑 #000000
+    await expect
+      .poll(() =>
+        page.evaluate(() => ({
+          themeColor: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.content ?? "",
+          dataPlay: document.documentElement.dataset.play ?? "",
+        })),
+      )
+      .toEqual({ themeColor: "#000000", dataPlay: "1" });
+  });
+
+  test("窄屏播放页支持横屏 90° 旋转、跨集保持并可切回竖屏", async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "mobile", "移动端专属用例");
+
+    await page.goto(`${BASE}/play/2/62`);
+    await page.waitForSelector(".playpage");
+
+    const rotBtn = page.locator('.pvrail button[aria-label="切换横屏"]');
+    await expect(rotBtn).toBeVisible();
+    await expect(rotBtn).toContainText("横屏");
+
+    // 点击「横屏」进入 90° 旋转模式：舞台布局宽高互换为 844 × 390
+    await rotBtn.click();
+    await expect(page.locator(".playpage")).toHaveClass(/\blandscape\b/);
+    await expect(page.locator('.pvrail button[aria-label="切换竖屏"]')).toContainText("竖屏");
+
+    const rotatedSize = await page.evaluate(() => {
+      const stage = document.querySelector<HTMLElement>(".stage")!;
+      return { w: stage.clientWidth, h: stage.clientHeight };
+    });
+    expect(Math.abs(rotatedSize.w - 844)).toBeLessThanOrEqual(2);
+    expect(Math.abs(rotatedSize.h - 390)).toBeLessThanOrEqual(2);
+
+    // 选集切到第 61 集：同剧切集仍保持横屏态
+    await page.click('.pvrail button[aria-label="选集"]');
+    await expect(page.locator(".epanel.open")).toBeVisible();
+    await page.locator('.egrid .eg:text-is("61")').click();
+    await expect(page).toHaveURL(/\/play\/2\/61$/);
+    await expect(page.locator(".playpage")).toHaveClass(/\blandscape\b/);
+
+    // 再点「竖屏」恢复 390 × 844
+    await page.click('.pvrail button[aria-label="切换竖屏"]');
+    await expect(page.locator(".playpage")).not.toHaveClass(/\blandscape\b/);
+    const portraitSize = await page.evaluate(() => {
+      const stage = document.querySelector<HTMLElement>(".stage")!;
+      return { w: stage.clientWidth, h: stage.clientHeight };
+    });
+    expect(Math.abs(portraitSize.w - 390)).toBeLessThanOrEqual(2);
+    expect(Math.abs(portraitSize.h - 844)).toBeLessThanOrEqual(2);
+  });
 });

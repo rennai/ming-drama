@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { SiteShell } from "@/components/shell";
 import { Card, ContRow } from "@/components/cards";
@@ -8,6 +8,12 @@ import { CardGridSkeleton, HeroSkeleton } from "@/components/skeletons";
 import { Ic } from "@/components/icons";
 import { PosterImg } from "@/components/poster-img";
 import { api } from "@/lib/client";
+import {
+  clearHomeRestore,
+  markHomeLeaveToDetail,
+  peekHomeScroll,
+  saveHomeScroll,
+} from "@/lib/browse-scroll";
 import {
   catalogCacheKey,
   fetchCatalogMeta,
@@ -22,6 +28,9 @@ import type { watchHistory } from "@/lib/db/schema";
 
 type HistRow = typeof watchHistory.$inferSelect;
 
+/** 会话级观看历史内存缓存：详情返回首页首帧即撑出「继续观看」区块高度，消除异步位移与滚动截断 */
+let cachedHomeHist: HistRow[] | null = null;
+
 function resolveCachedMeta(): { sourceId: string; tabs: HomeTab[]; defaultTab: string } | null {
   const meta = readCatalogMeta();
   if (!meta || meta.sources.length === 0) return null;
@@ -32,30 +41,44 @@ function resolveCachedMeta(): { sourceId: string; tabs: HomeTab[]; defaultTab: s
 export default function HomePage() {
   const router = useRouter();
   const go = (p: string) => router.push(p);
-  // Hero 焦点池跟随默认频道前 5 部，切下方 Tab 不抖动
-  const [activeIdx, setActiveIdx] = useState(0);
-
-  const [hist, setHist] = useState<HistRow[]>([]);
   // 惰性初始化：二次进入（重挂载）或与找剧页互切时直接从共享内存缓存恢复，避免 Hero 与热播网格闪烁
   const [initMeta] = useState(() => resolveCachedMeta());
+  const [initRestore] = useState(() => peekHomeScroll());
+  const initialBoard =
+    initRestore?.board && (!initMeta || initMeta.tabs.some((t) => t.id === initRestore.board))
+      ? initRestore.board
+      : (initMeta?.defaultTab ?? "");
+  // Hero 焦点池跟随默认频道前 5 部，切下方 Tab 不抖动
+  const [activeIdx, setActiveIdx] = useState(() => initRestore?.activeIdx ?? 0);
+  // 详情返回恢复首帧抑制 Hero 淡入闪烁；用户手动切换焦点时照常播放 260ms 过渡
+  const [heroAnimReady, setHeroAnimReady] = useState(() => !initRestore);
+
+  const [hist, setHist] = useState<HistRow[]>(() => cachedHomeHist ?? []);
   const [sourceId, setSourceId] = useState(() => initMeta?.sourceId ?? "hongguo");
   const [tabs, setTabs] = useState<HomeTab[]>(() => initMeta?.tabs ?? []);
-  const [board, setBoard] = useState(() => initMeta?.defaultTab ?? "");
+  const [board, setBoard] = useState(() => initialBoard);
   const [heroPool, setHeroPool] = useState<SeriesSummary[]>(() => {
     if (!initMeta?.defaultTab) return [];
     const key = catalogCacheKey({ source: initMeta.sourceId, category: initMeta.defaultTab });
     return readCatalogList(key)?.entry.items ?? [];
   });
   const [items, setItems] = useState<SeriesSummary[]>(() => {
-    if (!initMeta?.defaultTab) return [];
-    const key = catalogCacheKey({ source: initMeta.sourceId, category: initMeta.defaultTab });
+    if (!initMeta || !initialBoard) return [];
+    const key = catalogCacheKey({ source: initMeta.sourceId, category: initialBoard });
     return readCatalogList(key)?.entry.items ?? [];
   });
   // 首次加载未完成前显示骨架；缓存命中时惰性初始化已有数据，不闪骨架
   const [boardLoaded, setBoardLoaded] = useState(false);
+  const pendingScrollRef = useRef<number | null>(initRestore ? initRestore.scrollTop : null);
 
   useEffect(() => {
-    api.get<{ items: HistRow[] }>("/api/history").then((r) => setHist(r.items)).catch(() => {});
+    api
+      .get<{ items: HistRow[] }>("/api/history")
+      .then((r) => {
+        cachedHomeHist = r.items;
+        setHist(r.items);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -130,6 +153,36 @@ export default function HomePage() {
     };
   }, [board, sourceId]);
 
+  // 返回首页首帧同步恢复 .body.scrollTop，零闪烁跳动
+  useLayoutEffect(() => {
+    if ((items.length === 0 && !boardLoaded) || pendingScrollRef.current === null) return;
+    const body = document.querySelector<HTMLElement>(".body");
+    if (!body) return;
+    const target = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    clearHomeRestore();
+    body.scrollTop = target;
+  }, [items.length, boardLoaded]);
+
+  // 实时记录首页 .body 滚动位置与当前 Tab / Hero 焦点
+  useEffect(() => {
+    const body = document.querySelector<HTMLElement>(".body");
+    if (!body) return;
+    const record = () => {
+      if (pendingScrollRef.current !== null) return;
+      saveHomeScroll({ scrollTop: body.scrollTop, board, activeIdx });
+    };
+    body.addEventListener("scroll", record, { passive: true });
+    return () => body.removeEventListener("scroll", record);
+  }, [board, activeIdx]);
+
+  useEffect(() => {
+    if (pendingScrollRef.current !== null) return;
+    const body = document.querySelector<HTMLElement>(".body");
+    if (!body) return;
+    saveHomeScroll({ scrollTop: body.scrollTop, board, activeIdx });
+  }, [board, activeIdx]);
+
   const isFixed = process.env.NEXT_PUBLIC_FIXED_DATA === "1";
   const heroThumbs = heroPool.slice(0, 5);
   const safeIdx = heroThumbs.length > 0 ? activeIdx % heroThumbs.length : 0;
@@ -141,14 +194,25 @@ export default function HomePage() {
       {focus ? (
         <HomeHero
           focus={focus}
-        thumbs={heroThumbs}
-        activeIdx={safeIdx}
-        go={go}
-        onSelect={setActiveIdx}
-        onPrev={() =>
-          setActiveIdx((i) => (i - 1 + Math.max(1, heroThumbs.length)) % Math.max(1, heroThumbs.length))
-        }
-          onNext={() => setActiveIdx((i) => (i + 1) % Math.max(1, heroThumbs.length))}
+          thumbs={heroThumbs}
+          activeIdx={safeIdx}
+          animate={heroAnimReady}
+          go={(p) => {
+            markHomeLeaveToDetail();
+            go(p);
+          }}
+          onSelect={(idx) => {
+            setHeroAnimReady(true);
+            setActiveIdx(idx);
+          }}
+          onPrev={() => {
+            setHeroAnimReady(true);
+            setActiveIdx((i) => (i - 1 + Math.max(1, heroThumbs.length)) % Math.max(1, heroThumbs.length));
+          }}
+          onNext={() => {
+            setHeroAnimReady(true);
+            setActiveIdx((i) => (i + 1) % Math.max(1, heroThumbs.length));
+          }}
         />
       ) : (
         !boardLoaded && <HeroSkeleton />
@@ -161,7 +225,7 @@ export default function HomePage() {
               查看全部 <Ic n="chevron-right" s={12} />
             </button>
           </div>
-          <div className="hscroll">
+          <div className="hscroll" onClickCapture={markHomeLeaveToDetail}>
             {watching.map((h) => (
               <ContRow
                 key={h.id}
@@ -199,7 +263,7 @@ export default function HomePage() {
         {items.length === 0 && !boardLoaded ? (
           <CardGridSkeleton count={12} />
         ) : (
-          <div className="grid">
+          <div className="grid" onClickCapture={markHomeLeaveToDetail}>
             {items.map((d, k) => (
               <Card key={d.id} d={d} solo={isFixed && d.id === "1" && k > 3} />
             ))}
@@ -214,6 +278,7 @@ function HomeHero({
   focus,
   thumbs,
   activeIdx,
+  animate,
   go,
   onSelect,
   onPrev,
@@ -222,17 +287,19 @@ function HomeHero({
   focus: SeriesSummary | null;
   thumbs: SeriesSummary[];
   activeIdx: number;
+  animate: boolean;
   go: (p: string) => void;
   onSelect: (idx: number) => void;
   onPrev: () => void;
   onNext: () => void;
 }) {
   if (!focus) return null;
+  const animCls = animate ? " md-hero-in" : "";
   return (
     <section className="hero" style={{ "--hero-img": `url('${focus.cover}')` } as React.CSSProperties}>
       {/* key 变化重建节点重放 260ms 淡入；底层透出页面底色防闪黑，400ms 内完全落定（视觉对照兼容） */}
-      <div key={focus.id} className="bg md-hero-in" />
-      <div key={`in-${focus.id}`} className="in md-hero-in">
+      <div key={focus.id} className={"bg" + animCls} />
+      <div key={`in-${focus.id}`} className={"in" + animCls}>
         <span className="kick">
           {focus.heat ? `正在热播 · 站内热度破 ${focus.heat}` : "正在热播"}
         </span>

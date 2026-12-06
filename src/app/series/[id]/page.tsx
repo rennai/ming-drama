@@ -11,6 +11,7 @@ import { PosterImg } from "@/components/poster-img";
 import { SeriesDetailSkeleton } from "@/components/skeletons";
 import { useSession, useToast } from "@/components/providers";
 import { api, routeId, withSource } from "@/lib/client";
+import { getSeriesPlayPref, patchSeriesPlayPref, seriesPrefKey } from "@/lib/series-play-prefs";
 import type { DownloadItem, SeriesDetail } from "@/lib/source/types";
 import { saveMedia } from "@/lib/media/save";
 
@@ -53,8 +54,17 @@ export default function SeriesPage() {
   const [fav, setFav] = useState<boolean | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [sel, setSel] = useState<Set<number>>(new Set());
-  const [qOverride, setQOverride] = useState<string | null>(null);
+  const prefKey = seriesPrefKey(sid, source);
+  const [qState, setQState] = useState<{ key: string; value: string | null }>(() => ({
+    key: prefKey,
+    value: getSeriesPlayPref(prefKey).quality ?? null,
+  }));
+  const qOverride = qState.key === prefKey ? qState.value : (getSeriesPlayPref(prefKey).quality ?? null);
   const q = qOverride ?? prefs.defaultQuality ?? "auto";
+  const selectQuality = (next: string) => {
+    patchSeriesPlayPref(prefKey, { quality: next });
+    setQState({ key: prefKey, value: next });
+  };
   const [seq, setSeq] = useState<SeriesDetail["summary"][]>([]);
   const [hist, setHist] = useState<{ ep: number; pos: number } | null>(null);
   const [seqOpen, setSeqOpen] = useState(false);
@@ -241,7 +251,7 @@ export default function SeriesPage() {
               <button
                 key={x}
                 className={"chip" + (q === (x === "自动" ? "auto" : x) ? " on" : "")}
-                onClick={() => setQOverride(x === "自动" ? "auto" : x)}
+                onClick={() => selectQuality(x === "自动" ? "auto" : x)}
               >
                 {x}
               </button>
@@ -278,7 +288,7 @@ export default function SeriesPage() {
                 <button
                   key={x}
                   className={"chip" + (q === (x === "自动" ? "auto" : x) ? " on" : "")}
-                  onClick={() => setQOverride(x === "自动" ? "auto" : x)}
+                  onClick={() => selectQuality(x === "自动" ? "auto" : x)}
                 >
                   {x}
                 </button>

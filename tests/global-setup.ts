@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 /**
@@ -15,19 +15,24 @@ export default function globalSetup(): void {
   if (!existsSync(standaloneStatic)) {
     throw new Error("构建产物缺少 .next/standalone/.next/static（postbuild 复制失败）");
   }
-  // 测试视频（2 秒黑帧 H.264）
+  // 测试视频（2 秒黑帧 H.264）：优先复制仓库内置资产（零依赖），无资产时回退系统 ffmpeg 现场生成
   const dataDir = path.join(root, ".testrun", "data");
   const mediaDir = path.join(dataDir, "media");
   mkdirSync(mediaDir, { recursive: true });
   const video = path.join(mediaDir, "mingdrama-test.mp4");
   if (!existsSync(video)) {
-    try {
-      execSync(
-        `ffmpeg -y -loglevel error -f lavfi -i color=c=black:s=360x640:d=2 -r 24 -pix_fmt yuv420p -c:v libx264 "${video}"`,
-        { cwd: root, stdio: "ignore" },
-      );
-    } catch {
-      console.warn("[global-setup] ffmpeg 不可用，跳过测试视频生成（播放 e2e 将失败）");
+    const bundled = path.join(root, "tests", "assets", "mingdrama-test.mp4");
+    if (existsSync(bundled)) {
+      copyFileSync(bundled, video);
+    } else {
+      try {
+        execSync(
+          `ffmpeg -y -loglevel error -f lavfi -i color=c=black:s=360x640:d=2 -r 24 -pix_fmt yuv420p -c:v libx264 "${video}"`,
+          { cwd: root, stdio: "ignore" },
+        );
+      } catch {
+        console.warn("[global-setup] 测试视频缺失且 ffmpeg 不可用，播放 e2e 将失败");
+      }
     }
   }
 }

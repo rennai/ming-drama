@@ -383,4 +383,138 @@ test.describe("找剧页筛选", () => {
     );
     expect(statusBarMeta).not.toBe("black-translucent");
   });
+
+  test("找剧页滚动后进详情再返回恢复滚动位置，点一级导航重新进入回顶部", async ({ page }, testInfo) => {
+    const isMobile = testInfo.project.name === "mobile";
+    // 准备 24 部剧集保证宽/窄屏都有充足纵向滚动距离
+    const mockItems = Array.from({ length: 24 }, (_, idx) => ({
+      id: idx === 12 ? "2" : String(100 + idx),
+      source: "hongguo",
+      title: `滚动恢复测试剧 ${idx + 1}`,
+      cover: "/test-assets/posters/p02_chongsheng.jpg",
+      tags: ["甜宠"],
+      status: "fin",
+      updatedEps: 60,
+      totalEps: 60,
+      heat: "1200万",
+    }));
+    await page.route("**/api/catalog?*", async (route) => {
+      const u = new URL(route.request().url());
+      if (u.searchParams.get("category") !== "real-drama") {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          source: "hongguo",
+          page: 1,
+          hasMore: false,
+          totalPages: 1,
+          items: mockItems,
+        }),
+      });
+    });
+
+    await page.goto(`${BASE}/browse?channel=real-drama`);
+    await expect(page.locator(".grid .card")).toHaveCount(24);
+
+    // 滚动到 420px 并等 scroll 事件落盘
+    const scrolled = await page.evaluate(() => {
+      const body = document.querySelector<HTMLElement>(".body")!;
+      body.scrollTop = 420;
+      body.dispatchEvent(new Event("scroll"));
+      return body.scrollTop;
+    });
+    expect(scrolled).toBeGreaterThanOrEqual(350);
+
+    // 点击卡片进入详情页，再用页内返回钮回到找剧页。
+    // 点卡前 Playwright 可能自动滚动使目标卡可见，应用按「离开前最后位置」记忆，
+    // 因此先把卡滚入视口等快照落盘，再以点击前一刻的实际 scrollTop 为恢复期望值
+    const card13 = page.locator(".grid .card", { hasText: "滚动恢复测试剧 13" });
+    await card13.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    const expected = await page.evaluate(() => document.querySelector<HTMLElement>(".body")?.scrollTop ?? 0);
+    await card13.click();
+    await expect(page).toHaveURL(/\/series\/2$/);
+    await page.locator(isMobile ? ".mhero .dback" : ".dtback").click();
+    await expect(page).toHaveURL(/\/browse\?channel=real-drama$/);
+    await expect(page.locator(".grid .card")).toHaveCount(24);
+
+    // 滚动位置应恢复到离开时的位置
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector<HTMLElement>(".body")?.scrollTop ?? 0))
+      .toBeGreaterThanOrEqual(expected - 4);
+    const restored = await page.evaluate(() => document.querySelector<HTMLElement>(".body")?.scrollTop ?? 0);
+    expect(Math.abs(restored - expected)).toBeLessThanOrEqual(4);
+
+    // 通过一级导航切到「首页」再点「找剧」，应从顶部 0 开始
+    const navScope = isMobile ? ".tabbar" : ".side .nav";
+    await page.locator(`${navScope} button`, { hasText: "首页" }).click();
+    await expect(page).toHaveURL(`${BASE}/`);
+    await page.locator(`${navScope} button`, { hasText: "找剧" }).click();
+    await expect(page).toHaveURL(/\/browse$/);
+    await expect(page.locator(".grid .card").first()).toBeVisible();
+    const afterNavTop = await page.evaluate(() => document.querySelector<HTMLElement>(".body")?.scrollTop ?? 0);
+    expect(afterNavTop).toBe(0);
+  });
+
+  test("首页滚动后进详情再返回恢复滚动位置，切导航重进回顶部", async ({ page }, testInfo) => {
+    const isMobile = testInfo.project.name === "mobile";
+    const mockItems = Array.from({ length: 24 }, (_, idx) => ({
+      id: idx === 12 ? "2" : String(200 + idx),
+      source: "hongguo",
+      title: `首页滚动恢复测试剧 ${idx + 1}`,
+      cover: "/test-assets/posters/p02_chongsheng.jpg",
+      tags: ["甜宠"],
+      status: "fin",
+      updatedEps: 60,
+      totalEps: 60,
+      heat: "1500万",
+    }));
+    await page.route("**/api/catalog?*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          source: "hongguo",
+          page: 1,
+          hasMore: false,
+          totalPages: 1,
+          items: mockItems,
+        }),
+      });
+    });
+
+    await page.goto(`${BASE}/`);
+    await expect(page.locator(".grid .card")).toHaveCount(24);
+
+    const scrolled = await page.evaluate(() => {
+      const body = document.querySelector<HTMLElement>(".body")!;
+      body.scrollTop = 420;
+      body.dispatchEvent(new Event("scroll"));
+      return body.scrollTop;
+    });
+    expect(scrolled).toBeGreaterThanOrEqual(350);
+
+    // 点卡前 Playwright 可能自动滚动使目标卡可见，应用按「离开前最后位置」记忆，
+    // 因此先把卡滚入视口等快照落盘，再以点击前一刻的实际 scrollTop 为恢复期望值
+    const card13 = page.locator(".grid .card", { hasText: "首页滚动恢复测试剧 13" });
+    await card13.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    const expected = await page.evaluate(() => document.querySelector<HTMLElement>(".body")?.scrollTop ?? 0);
+    await card13.click();
+    await expect(page).toHaveURL(/\/series\/2$/);
+    await page.locator(isMobile ? ".mhero .dback" : ".dtback").click();
+    await expect(page).toHaveURL(`${BASE}/`);
+    await expect(page.locator(".grid .card")).toHaveCount(24);
+
+    // 滚动位置应恢复到离开时的位置
+    await expect
+      .poll(() => page.evaluate(() => document.querySelector<HTMLElement>(".body")?.scrollTop ?? 0))
+      .toBeGreaterThanOrEqual(expected - 4);
+    const restored = await page.evaluate(() => document.querySelector<HTMLElement>(".body")?.scrollTop ?? 0);
+    expect(Math.abs(restored - expected)).toBeLessThanOrEqual(4);
+  });
 });

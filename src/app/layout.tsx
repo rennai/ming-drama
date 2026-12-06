@@ -32,8 +32,8 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
-/** 首帧同步初始化明暗模式，避免浅色用户在服务端偏好加载前闪黑（FOUC） */
-const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("mingdrama:theme")||"system";var l=t==="light"||(t==="system"&&window.matchMedia("(prefers-color-scheme: light)").matches);document.documentElement.dataset.mode=l?"light":"dark";}catch(e){}})();`;
+/** 首帧同步初始化明暗模式与 theme-color，避免浅色/播放页在服务端偏好加载前闪色（FOUC） */
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("mingdrama:theme")||"system";var l=t==="light"||(t==="system"&&window.matchMedia("(prefers-color-scheme: light)").matches);var p=location.pathname.indexOf("/play")===0;var root=document.documentElement;root.dataset.mode=l?"light":"dark";if(p)root.dataset.play="1";else delete root.dataset.play;var c=p?"#000000":(l?"#f5f4f0":"#0a0a0d");var sync=function(){document.querySelectorAll('meta[name="theme-color"]').forEach(function(m){m.content=c;});};sync();document.addEventListener("DOMContentLoaded",sync,{once:true});}catch(e){}})();`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

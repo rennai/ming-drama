@@ -33,7 +33,7 @@ export function selectVariant(
     }
     return { variant: h264[0] ?? null, degraded: h264.length > 0 };
   }
-  if (mode === "1080P" || mode === "720P") {
+  if (ORDER.includes(mode as QualityVariant["quality"])) {
     const exact = prefer.find((v) => v.quality === mode);
     if (exact) return { variant: exact, degraded: false };
   }

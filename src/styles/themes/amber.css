@@ -11,13 +11,13 @@
 
   /* 表面 Surface */
   --bg-canvas: #0a0a0d;
-  --bg-viewport: #0b0b0f;
+  --bg-viewport: #0a0a0d;
   --bg-sidebar: #0d0d11;
   --bg-surface: #141419;
   --bg-surface-elevated: #1b1b22;
   --bg-inset: #17171c;
   --bg-drawer: #101016;
-  --bg-tabbar: rgba(11, 11, 15, 0.94);
+  --bg-tabbar: #0a0a0d;
   --bg-poster-frame: #060a08;
   --bg-poster-placeholder: #111111;
   --skel-base: #191920;
@@ -75,7 +75,7 @@
   --bg-surface-elevated: #ecebe6;
   --bg-inset: #e8e6df;
   --bg-drawer: #f1efe8;
-  --bg-tabbar: rgba(252, 251, 248, 0.94);
+  --bg-tabbar: #f5f4f0;
   --bg-poster-frame: #ffffff;
   --bg-poster-placeholder: #e6e4dc;
   --skel-base: #e6e4dc;

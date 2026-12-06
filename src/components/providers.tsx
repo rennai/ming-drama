@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { usePathname } from "next/navigation";
 import { api, type Me, type Prefs } from "@/lib/client";
 
 /** 全局 Provider：Toast + 会话/个人偏好上下文 */
@@ -59,6 +60,7 @@ const SessionCtxObj = createContext<SessionCtx>({
 export const useSession = () => useContext(SessionCtxObj);
 
 export function Providers({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
   const [toast, setToast] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const show = useCallback((m: string) => {
@@ -106,16 +108,19 @@ export function Providers({ children }: { children: ReactNode }) {
     [show],
   );
 
-  // 明暗模式：跟随系统 / 浅 / 深，通过 html[data-mode] 驱动当前主题的亮/暗 Token
+  // 明暗模式与路由级 theme-color：跟随系统 / 浅 / 深，播放页切换纯黑 #000000 消除亮暗断层
   useEffect(() => {
     const root = document.documentElement;
     const activeTheme = prefsSynced ? prefs.theme : (readCachedTheme() ?? prefs.theme);
+    const isPlay = pathname?.startsWith("/play") ?? false;
     const apply = () => {
       const dark =
         activeTheme === "dark" ||
         (activeTheme === "system" && !window.matchMedia("(prefers-color-scheme: light)").matches);
       root.dataset.mode = dark ? "dark" : "light";
-      const themeColor = dark ? "#0a0a0d" : "#f5f4f0";
+      if (isPlay) root.dataset.play = "1";
+      else delete root.dataset.play;
+      const themeColor = isPlay ? "#000000" : dark ? "#0a0a0d" : "#f5f4f0";
       document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach((m) => {
         m.content = themeColor;
       });
@@ -124,7 +129,7 @@ export function Providers({ children }: { children: ReactNode }) {
     const mq = window.matchMedia("(prefers-color-scheme: light)");
     mq.addEventListener("change", apply);
     return () => mq.removeEventListener("change", apply);
-  }, [prefs.theme, prefsSynced]);
+  }, [prefs.theme, prefsSynced, pathname]);
 
   return (
     <ToastCtx.Provider value={show}>

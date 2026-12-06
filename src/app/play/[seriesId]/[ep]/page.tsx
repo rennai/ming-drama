@@ -6,6 +6,7 @@ import { Ic } from "@/components/icons";
 import { hasVisitedNonPlayRoute, readLastNonPlayPath, SiteShell } from "@/components/shell";
 import { useSession, useToast } from "@/components/providers";
 import { api, routeId, withSource, type Prefs } from "@/lib/client";
+import { getSeriesPlayPref, patchSeriesPlayPref, seriesPrefKey } from "@/lib/series-play-prefs";
 import type { PlayLinkResponse } from "@/lib/play-link";
 import type { DownloadItem, SeriesDetail } from "@/lib/source/types";
 import { saveMedia } from "@/lib/media/save";
@@ -55,8 +56,6 @@ const favCache = new Map<string, boolean>();
 /** 跨 [ep] 动态路由重挂载保留「页内切集/连播自动起播」意图 */
 let autoStartNextEp = false;
 
-/** 按剧集维度记忆倍速与清晰度，跨集自动沿用，换剧恢复默认 */
-const seriesPlayPrefs = new Map<string, { speed?: string; quality?: string }>();
 /** 跨集保留侧栏折叠、静音与音量状态 */
 let lastPanelOpen = true;
 let lastMuted = false;
@@ -169,6 +168,11 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
+/** 将视口指针坐标映射到舞台局部坐标系（顺时针旋转 90° 时：+x = +clientY，+y = -clientX） */
+function toStagePoint(clientX: number, clientY: number, rotated: boolean): { x: number; y: number } {
+  return rotated ? { x: clientY, y: -clientX } : { x: clientX, y: clientY };
+}
+
 export default function PlayPage() {
   const params = useParams<{ seriesId: string; ep: string }>();
   const router = useRouter();
@@ -177,7 +181,7 @@ export default function PlayPage() {
   const sid = routeId(params.seriesId);
   const routeEp = Math.max(1, Number(params.ep) || 1);
   const source = useSearchParams().get("source") ?? undefined;
-  const seriesKey = `${source ?? ""}:${sid}`;
+  const seriesKey = seriesPrefKey(sid, source);
   const routeKey = `${seriesKey}:${routeEp}`;
 
   // 同剧切集原地切换集数并同步 history.replaceState，避免 Next.js 卸载重挂载带来的黑闪与 RSC 往返
@@ -206,12 +210,12 @@ export default function PlayPage() {
   const [fav, setFav] = useState(() => favCache.get(seriesKey) ?? false);
   const [speedState, setSpeedState] = useState<{ key: string; value: string }>(() => ({
     key: seriesKey,
-    value: seriesPlayPrefs.get(seriesKey)?.speed ?? "1.0×",
+    value: getSeriesPlayPref(seriesKey).speed ?? "1.0×",
   }));
-  const speed = speedState.key === seriesKey ? speedState.value : (seriesPlayPrefs.get(seriesKey)?.speed ?? "1.0×");
+  const speed = speedState.key === seriesKey ? speedState.value : (getSeriesPlayPref(seriesKey).speed ?? "1.0×");
   const updateSpeed = useCallback(
     (next: string) => {
-      seriesPlayPrefs.set(seriesKey, { ...seriesPlayPrefs.get(seriesKey), speed: next });
+      patchSeriesPlayPref(seriesKey, { speed: next });
       setSpeedState({ key: seriesKey, value: next });
     },
     [seriesKey],
@@ -219,18 +223,25 @@ export default function PlayPage() {
 
   const [qualityState, setQualityState] = useState<{ key: string; value: string | null }>(() => ({
     key: seriesKey,
-    value: seriesPlayPrefs.get(seriesKey)?.quality ?? null,
+    value: getSeriesPlayPref(seriesKey).quality ?? null,
   }));
   const qualityOverride =
-    qualityState.key === seriesKey ? qualityState.value : (seriesPlayPrefs.get(seriesKey)?.quality ?? null);
+    qualityState.key === seriesKey ? qualityState.value : (getSeriesPlayPref(seriesKey).quality ?? null);
   const quality = qualityOverride ?? prefs.defaultQuality ?? "auto";
   const updateQuality = useCallback(
     (next: string) => {
-      seriesPlayPrefs.set(seriesKey, { ...seriesPlayPrefs.get(seriesKey), quality: next });
+      patchSeriesPlayPref(seriesKey, { quality: next });
       setQualityState({ key: seriesKey, value: next });
     },
     [seriesKey],
   );
+
+  const [landscapeState, setLandscapeState] = useState<{ key: string; value: boolean }>(() => ({
+    key: seriesKey,
+    value: getSeriesPlayPref(seriesKey).landscape ?? false,
+  }));
+  const landscape =
+    landscapeState.key === seriesKey ? landscapeState.value : (getSeriesPlayPref(seriesKey).landscape ?? false);
 
   const [ui, setUi] = useState(true);
   const [uiPulse, setUiPulse] = useState(0);
@@ -369,6 +380,7 @@ export default function PlayPage() {
     active: boolean;
     pointerId: number;
     captured: boolean;
+    rotated: boolean;
     x0: number;
     y0: number;
     lockY: number;
@@ -383,6 +395,7 @@ export default function PlayPage() {
     active: false,
     pointerId: -1,
     captured: false,
+    rotated: false,
     x0: 0,
     y0: 0,
     lockY: 0,
@@ -450,10 +463,26 @@ export default function PlayPage() {
     return typeof window !== "undefined" ? window.innerWidth < 761 : true;
   }, []);
 
+  /** 与 CSS `@container bodyplay (orientation: portrait) and (max-width: 760px)` 一致的旋转态判定 */
+  const isStageRotated = useCallback((): boolean => {
+    if (!landscape) return false;
+    const body = stageRef.current?.closest(".bodyplay") as HTMLElement | null;
+    if (!body) return false;
+    return body.clientWidth <= 760 && body.clientWidth < body.clientHeight;
+  }, [landscape]);
+
   const wakeUi = useCallback(() => {
     setUi(true);
     setUiPulse((n) => n + 1);
   }, []);
+
+  const toggleLandscape = useCallback(() => {
+    const next = !landscape;
+    patchSeriesPlayPref(seriesKey, { landscape: next });
+    setLandscapeState({ key: seriesKey, value: next });
+    flashHud(next ? "已切换横屏" : "已恢复竖屏", 900);
+    wakeUi();
+  }, [landscape, seriesKey, flashHud, wakeUi]);
 
   // 解密/取流：明文直接用直链，加密流在 started 后由浏览器本机解密
   const play = usePlaySource(link, started);
@@ -1544,7 +1573,7 @@ export default function PlayPage() {
       // 回弹中途二次落指：接住当前视觉位置继续拖动
       baseOffsetY = readTranslateY(trackRef.current);
       clearSettleListeners();
-      const stageH = stageRef.current?.getBoundingClientRect().height || 680;
+      const stageH = stageRef.current?.clientHeight || 680;
       applyDragFrame(baseOffsetY, stageH);
       setSwipePhase("dragging");
     }
@@ -1552,19 +1581,22 @@ export default function PlayPage() {
     // 手势起点读时钟快照：同步取当前位置，不依赖可能过期的闭包渲染值（0002 §2.1）
     const clockNow = clock.get();
     const gestureStartPos = clockNow.scrubSec ?? (started || clockNow.position > 0 ? clockNow.position : resume.pos);
+    const rotated = isStageRotated();
+    const pt = toStagePoint(e.clientX, e.clientY, rotated);
     gestureRef.current = {
       active: true,
       pointerId: e.pointerId,
       captured: false,
-      x0: e.clientX,
-      y0: e.clientY,
-      lockY: e.clientY,
+      rotated,
+      x0: pt.x,
+      y0: pt.y,
+      lockY: pt.y,
       baseOffsetY,
       lastOffsetY: baseOffsetY,
       startPos: gestureStartPos,
       mode: baseOffsetY !== 0 ? "swipe" : "idle",
       seekTarget: gestureStartPos,
-      samples: [{ y: e.clientY, t: e.timeStamp || performance.now() }],
+      samples: [{ y: pt.y, t: e.timeStamp || performance.now() }],
       prefetchedDir: 0,
     };
 
@@ -1586,8 +1618,9 @@ export default function PlayPage() {
     if (!isNarrow()) return;
     const g = gestureRef.current;
     if (!g.active || g.pointerId !== e.pointerId) return;
-    const dx = e.clientX - g.x0;
-    const dy = e.clientY - g.y0;
+    const pt = toStagePoint(e.clientX, e.clientY, g.rotated);
+    const dx = pt.x - g.x0;
+    const dy = pt.y - g.y0;
     const dispDur = clock.get().duration || resume.dur;
     if (g.mode === "idle") {
       if (Math.hypot(dx, dy) < SWIPE_LOCK_PX) return;
@@ -1597,7 +1630,7 @@ export default function PlayPage() {
       } else {
         g.mode = "swipe";
         // 扣除起手死区，避免画面第一帧跳变 8px
-        g.lockY = e.clientY;
+        g.lockY = pt.y;
         setSwipePhase("dragging");
       }
       if (!g.captured) {
@@ -1610,7 +1643,7 @@ export default function PlayPage() {
       }
     }
     if (g.mode === "seek") {
-      const width = stageRef.current?.getBoundingClientRect().width || 390;
+      const width = stageRef.current?.clientWidth || 390;
       const span = Math.min(dispDur, 90);
       const delta = (dx / width) * span;
       const target = Math.max(0, Math.min(dispDur, g.startPos + delta));
@@ -1620,9 +1653,9 @@ export default function PlayPage() {
       flashHud(`${fmtClock(target)} / ${fmtClock(dispDur)} (${sign}${Math.round(Math.abs(delta))}s)`, 900);
     } else if (g.mode === "swipe") {
       const now = e.timeStamp || performance.now();
-      pushVelocitySample(g.samples, e.clientY, now);
-      const stageH = stageRef.current?.getBoundingClientRect().height || 680;
-      const rawDelta = g.baseOffsetY + (e.clientY - g.lockY);
+      pushVelocitySample(g.samples, pt.y, now);
+      const stageH = stageRef.current?.clientHeight || 680;
+      const rawDelta = g.baseOffsetY + (pt.y - g.lockY);
       const offsetY = computeTrackOffset(rawDelta, stageH, Boolean(prevEp), Boolean(nextEp));
       g.lastOffsetY = offsetY;
       applyDragFrame(offsetY, stageH);
@@ -1675,7 +1708,7 @@ export default function PlayPage() {
     }
     if (mode === "swipe") {
       const now = e.timeStamp || performance.now();
-      const stageH = stageRef.current?.getBoundingClientRect().height || 680;
+      const stageH = stageRef.current?.clientHeight || 680;
       const offsetY = g.lastOffsetY;
       const velocityY = cancelled ? 0 : computeVelocity(g.samples, now);
       const decision = cancelled
@@ -1872,7 +1905,7 @@ export default function PlayPage() {
 
   return (
     <SiteShell>
-      <div className="playpage">
+      <div className={"playpage" + (landscape ? " landscape" : "")}>
         <div className="stagebox">
           <div
             className={"stage" + (!uiVis && playing ? " idle" : "") + (showSwipeSlots ? " swiping" : "")}
@@ -2213,6 +2246,12 @@ export default function PlayPage() {
                       <Ic n="monitor-play" s={16} />
                     </span>
                     {qualityLabel}
+                  </button>
+                  <button onClick={toggleLandscape} aria-label={landscape ? "切换竖屏" : "切换横屏"}>
+                    <span className={"ri" + (landscape ? " on" : "")}>
+                      <Ic n="rotate-cw" s={16} />
+                    </span>
+                    {landscape ? "竖屏" : "横屏"}
                   </button>
                 </div>
 

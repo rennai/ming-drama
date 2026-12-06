@@ -1,12 +1,18 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
-import { recordNonPlayPath, SiteShell } from "@/components/shell";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { hasVisitedNonPlayRoute, recordNonPlayPath, SiteShell } from "@/components/shell";
 import { Card } from "@/components/cards";
 import { Ic } from "@/components/icons";
 import { useToast } from "@/components/providers";
 import { api } from "@/lib/client";
+import {
+  clearBrowseRestore,
+  markBrowseLeaveToDetail,
+  peekBrowseScroll,
+  resetBrowseScrollKey,
+  saveBrowseScroll,
+} from "@/lib/browse-scroll";
 import {
   catalogCacheKey,
   fetchCatalogMeta,
@@ -45,24 +51,28 @@ interface CatalogList {
 /** URL 状态中要写入地址栏的字段 */
 type SyncFields = Pick<BrowseParams, "source" | "channel" | "genre" | "st" | "sort" | "page">;
 
+/** SSR 与首帧水合保持空查询串（零水合差异）；站内 SPA 切入/详情返回时首帧同步读地址栏 */
+function readInitialBrowseKey(): string {
+  if (typeof window === "undefined" || !hasVisitedNonPlayRoute()) return "";
+  return new URLSearchParams(window.location.search).toString();
+}
+
 export default function BrowsePage() {
-  // SiteShell 放在 Suspense 外：静态壳（侧栏/页头）可参与预取 HTML；
-  // useSearchParams 的筛选内容在边界内客户端渲染（Next 16 要求）
+  // 不再用 <Suspense fallback={null}> + useSearchParams()：消除 Next.js 16 静态预取空洞在详情返回时造成的一帧空白闪烁
   return (
     <SiteShell>
-      <Suspense fallback={null}>
-        <BrowseInner />
-      </Suspense>
+      <BrowseInner />
     </SiteShell>
   );
 }
 
 function BrowseInner() {
   const toast = useToast();
-  const searchParams = useSearchParams();
 
   const [meta, setMeta] = useState<CatalogMeta | null>(() => readCatalogMeta());
-  const [init] = useState(() => parseBrowseParams(searchParams));
+  const [initKey] = useState(readInitialBrowseKey);
+  const [init] = useState(() => parseBrowseParams(new URLSearchParams(initKey)));
+  const [initRestore] = useState(() => peekBrowseScroll(initKey));
   const [source, setSource] = useState(init.source);
   const [channel, setChannel] = useState(init.channel);
   const [genre, setGenre] = useState(init.genre);
@@ -70,7 +80,8 @@ function BrowseInner() {
   const [st, setSt] = useState(init.st);
   const [sort, setSort] = useState(init.sort);
   const [page, setPage] = useState(init.page);
-  const [genresExpanded, setGenresExpanded] = useState(false);
+  const [genresExpanded, setGenresExpanded] = useState(() => initRestore?.genresExpanded ?? false);
+  const pendingScrollRef = useRef<number | null>(initRestore ? initRestore.scrollTop : null);
   /** 动态题材缓存（初始化自共享模块缓存，详情返回/切回频道零闪烁） */
   const [genreMap, setGenreMap] = useState<Record<string, FilterOption[]>>(() => readGenreMap());
   // 最近一次网络返回的列表；未匹配当前 listKey 时优先读共享内存缓存，仍未命中则展示骨架屏
@@ -93,14 +104,14 @@ function BrowseInner() {
     };
   }, [meta]);
 
-  // URL → 页面状态：挂载后与站内带参跳转（router.push 到 /browse?…）时响应式生效。
-  // 用户本页操作写入的同值参数再解析回来与 state 相同，setState 同值由 React 跳过，无额外渲染。
-  const spKey = searchParams.toString();
-  const spKeyRef = useRef(spKey);
-  useEffect(() => {
-    if (spKey === spKeyRef.current) return;
-    spKeyRef.current = spKey;
-    const parsed = parseBrowseParams(new URLSearchParams(spKey));
+  // URL → 页面状态：首帧水合后（直开 /browse?… 或 router.push 带参切入）、popstate 与导航复位时同步生效
+  const spKeyRef = useRef(initKey);
+  const applyExternalKey = useCallback((nextKey: string, forceReset = false) => {
+    if (!forceReset && nextKey === spKeyRef.current) return;
+    spKeyRef.current = nextKey;
+    const parsed = parseBrowseParams(new URLSearchParams(nextKey));
+    const snap = forceReset ? null : peekBrowseScroll(nextKey);
+    pendingScrollRef.current = snap ? snap.scrollTop : null;
     setSource(parsed.source);
     setChannel(parsed.channel);
     setGenre(parsed.genre);
@@ -108,8 +119,23 @@ function BrowseInner() {
     setSt(parsed.st);
     setSort(parsed.sort);
     setPage(parsed.page);
-    setGenresExpanded(false);
-  }, [spKey]);
+    setGenresExpanded(snap?.genresExpanded ?? false);
+  }, []);
+
+  useLayoutEffect(() => {
+    applyExternalKey(new URLSearchParams(window.location.search).toString());
+  }, [applyExternalKey]);
+
+  useEffect(() => {
+    const onPop = () => applyExternalKey(new URLSearchParams(window.location.search).toString());
+    const onReset = () => applyExternalKey("", true);
+    window.addEventListener("popstate", onPop);
+    window.addEventListener("mingdrama:browse-reset", onReset);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      window.removeEventListener("mingdrama:browse-reset", onReset);
+    };
+  }, [applyExternalKey]);
 
   const cur = meta?.sources.find((s) => s.id === source) ?? meta?.sources[0];
   const activeSource = cur?.id ?? source;
@@ -122,7 +148,7 @@ function BrowseInner() {
   /** 用户操作后把精简查询参数同步进地址栏（默认值省略，replaceState 不产生历史记录）；
    *  genre 默认取当前生效的题材：频道层用 genre，扁平来源用 flatCat（URL 统一表达为 ?genre=） */
   const syncUrl = useCallback(
-    (patch: Partial<SyncFields>) => {
+    (patch: Partial<SyncFields>, opts?: { scrollTop?: boolean }) => {
       const merged: SyncFields = {
         source: activeSource,
         channel,
@@ -133,11 +159,19 @@ function BrowseInner() {
         ...patch,
       };
       const query = buildBrowseQuery(merged);
+      const nextKey = new URLSearchParams(query).toString();
       window.history.replaceState(null, "", `/browse${query}`);
       recordNonPlayPath(`/browse${query}`);
       // 同步 spKeyRef（用 URLSearchParams 与 searchParams.toString() 同口径），
       // 既跳过本次自触发，也确保随后点击导航「找剧」（/browse 无参）能识别为外部变更并复位筛选
-      spKeyRef.current = new URLSearchParams(query).toString();
+      spKeyRef.current = nextKey;
+      pendingScrollRef.current = null;
+      clearBrowseRestore();
+      resetBrowseScrollKey(nextKey);
+      if (opts?.scrollTop !== false) {
+        const body = document.querySelector<HTMLElement>(".body");
+        if (body) body.scrollTop = 0;
+      }
     },
     [activeSource, channel, genre, flatCat, activeChannel, st, sort, page],
   );
@@ -210,10 +244,29 @@ function BrowseInner() {
         writeCatalogList(listKey, r);
         if (r.genres?.length && dynamicKey) {
           writeGenres(dynamicKey, r.genres);
-          setGenreMap((prev) => ({ ...prev, [dynamicKey]: r.genres! }));
+          setGenreMap((prev) => {
+            const curList = prev[dynamicKey];
+            if (
+              curList &&
+              curList.length === r.genres!.length &&
+              curList.every((o, i) => o.id === r.genres![i]?.id && o.label === r.genres![i]?.label)
+            ) {
+              return prev;
+            }
+            return { ...prev, [dynamicKey]: r.genres! };
+          });
         }
-        // 后台 SWR 静默刷新失败或返回空时保留已有旧数据，避免把已展示列表闪空
+        // 后台 SWR 静默刷新失败或返回空时保留已有旧数据；内容未变时跳过无意义重渲染
         if (hit && (r.failed || r.items.length === 0)) return;
+        if (
+          hit &&
+          hit.entry.hasMore === r.hasMore &&
+          hit.entry.totalPages === r.totalPages &&
+          hit.entry.items.length === r.items.length &&
+          hit.entry.items.every((it, i) => it.id === r.items[i]?.id && it.source === r.items[i]?.source)
+        ) {
+          return;
+        }
         setResult({
           key: listKey,
           items: r.items,
@@ -246,6 +299,36 @@ function BrowseInner() {
     [activeData, st],
   );
 
+  // 返回恢复滚动位置：列表就绪首帧同步赋给 .body.scrollTop，零跳动闪烁
+  useLayoutEffect(() => {
+    if (loading || pendingScrollRef.current === null) return;
+    const body = document.querySelector<HTMLElement>(".body");
+    if (!body) return;
+    const target = pendingScrollRef.current;
+    pendingScrollRef.current = null;
+    clearBrowseRestore();
+    body.scrollTop = target;
+  }, [loading, list.length]);
+
+  // 实时记录 .body 滚动位置（禁止在卸载 cleanup 中读 scrollTop，脱离 DOM 后会归零）
+  useEffect(() => {
+    const body = document.querySelector<HTMLElement>(".body");
+    if (!body) return;
+    const record = () => {
+      if (loading || pendingScrollRef.current !== null) return;
+      saveBrowseScroll(spKeyRef.current, { scrollTop: body.scrollTop, genresExpanded });
+    };
+    body.addEventListener("scroll", record, { passive: true });
+    return () => body.removeEventListener("scroll", record);
+  }, [loading, genresExpanded]);
+
+  useEffect(() => {
+    if (loading || pendingScrollRef.current !== null) return;
+    const body = document.querySelector<HTMLElement>(".body");
+    if (!body) return;
+    saveBrowseScroll(spKeyRef.current, { scrollTop: body.scrollTop, genresExpanded });
+  }, [genresExpanded, loading]);
+
   const openSourceSite = () => {
     const site = cur?.site;
     if (site) window.open(site, "_blank", "noopener");
@@ -270,7 +353,7 @@ function BrowseInner() {
       return;
     }
     setPage(n);
-    syncUrl({ page: n });
+    syncUrl({ page: n }, { scrollTop: false });
     // 翻页后把滚动容器带回顶部；系统减少动态效果时直接跳转不平滑
     const reduceMotion =
       typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -431,7 +514,7 @@ function BrowseInner() {
       ) : list.length === 0 ? (
         <div className="emptyhint">暂无剧集，可切换来源或筛选条件重试</div>
       ) : (
-        <div className="grid">
+        <div className="grid" onClickCapture={markBrowseLeaveToDetail}>
           {list.map((d) => (
             <Card key={`${d.source}-${d.id}`} d={d} />
           ))}

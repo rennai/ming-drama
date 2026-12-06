@@ -5,6 +5,7 @@ import { useEffect, type ReactNode } from "react";
 import { BrandMark } from "@/components/brand-mark";
 import { Ic } from "@/components/icons";
 import { useSession } from "@/components/providers";
+import { clearBrowseRestore, clearHomeRestore } from "@/lib/browse-scroll";
 
 /** 记录当前 SPA 会话是否已从站内其他页面导航过来（用于播放页区分「站内点播自动起播」与「直达 URL 待播」） */
 let visitedNonPlayRoute = false;
@@ -113,7 +114,17 @@ export function SiteShell({ children }: { children: ReactNode }) {
     }
   }, [route, pathname]);
 
-  const go = (r: string) => router.push(PATH[r] ?? "/");
+  const go = (r: string) => {
+    clearBrowseRestore();
+    clearHomeRestore();
+    if (r === "browse" && route === "browse") {
+      document.querySelector<HTMLElement>(".body")?.scrollTo({ top: 0, behavior: "smooth" });
+      window.dispatchEvent(new Event("mingdrama:browse-reset"));
+    } else if (r === "home" && route === "home") {
+      document.querySelector<HTMLElement>(".body")?.scrollTo({ top: 0, behavior: "smooth" });
+    }
+    router.push(PATH[r] ?? "/");
+  };
 
   const N = (r: string, ic: string, n: string) => (
     <button key={r} className={route === r ? "on" : ""} onClick={() => go(r)}>

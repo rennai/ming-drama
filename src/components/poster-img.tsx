@@ -19,6 +19,26 @@ const PLACEHOLDER_SRC =
   "data:image/svg+xml;charset=utf-8," +
   encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="3" height="4"/>');
 
+/** 会话内已成功加载过的封面 URL（LRU 上限 500）：详情返回重挂载时直接同步解码呈现，不闪流光占位 */
+const MAX_LOADED_URLS = 500;
+const loadedUrls = new Set<string>();
+
+function markUrlLoaded(url: string): void {
+  if (!url || url === PLACEHOLDER_SRC) return;
+  if (loadedUrls.has(url)) {
+    loadedUrls.delete(url);
+  } else if (loadedUrls.size >= MAX_LOADED_URLS) {
+    const oldest = loadedUrls.keys().next().value;
+    if (oldest !== undefined) loadedUrls.delete(oldest);
+  }
+  loadedUrls.add(url);
+}
+
+/** 测试用：清空会话已加载封面记忆 */
+export function resetLoadedPosterUrlsForTest(): void {
+  loadedUrls.clear();
+}
+
 interface PosterImgProps {
   src: string;
   alt: string;
@@ -32,10 +52,11 @@ interface PosterImgProps {
 export function PosterImg({ src, alt, priority = false, className, style, onClick }: PosterImgProps) {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const effectiveSrc = !src ? PLACEHOLDER_SRC : src;
+  const knownLoaded = Boolean(src && loadedUrls.has(src));
 
   // 在首帧绘制前根据真实加载态维护 data-loading（不走 React className/state，避免父组件重渲染覆盖）：
-  //  - 仍在下载：挂 data-loading="1"，由外层 .cv 显示整卡流光占位，图就绪后平滑淡入；
-  //  - 命中浏览器缓存（complete && naturalWidth > 0）：直接呈现无闪烁；
+  //  - 仍在下载且本会话未加载过：挂 data-loading="1"，由外层 .cv 显示整卡流光占位，图就绪后平滑淡入；
+  //  - 命中浏览器缓存（complete && naturalWidth > 0）或本会话已成功加载过：直接呈现无闪烁；
   //  - 水合前已失败（complete && naturalWidth === 0）：兜底换透明占位。
   useIsomorphicLayoutEffect(() => {
     const el = imgRef.current;
@@ -47,8 +68,13 @@ export function PosterImg({ src, alt, priority = false, className, style, onClic
     if (el.complete) {
       delete el.dataset.loading;
       if (el.naturalWidth === 0 && el.getAttribute("src") !== PLACEHOLDER_SRC) {
+        loadedUrls.delete(src);
         el.setAttribute("src", PLACEHOLDER_SRC);
+      } else if (el.naturalWidth > 0) {
+        markUrlLoaded(src);
       }
+    } else if (loadedUrls.has(src)) {
+      delete el.dataset.loading;
     } else {
       el.dataset.loading = "1";
     }
@@ -61,19 +87,21 @@ export function PosterImg({ src, alt, priority = false, className, style, onClic
       key={effectiveSrc}
       src={effectiveSrc}
       alt={alt}
-      loading={priority ? "eager" : "lazy"}
-      decoding="async"
+      loading={priority || knownLoaded ? "eager" : "lazy"}
+      decoding={knownLoaded ? "sync" : "async"}
       referrerPolicy="no-referrer"
       fetchPriority={priority ? "high" : undefined}
       className={className}
       style={style}
       onClick={onClick}
       onLoad={(e) => {
+        markUrlLoaded(src);
         delete e.currentTarget.dataset.loading;
       }}
       onError={(e) => {
         // 破图兜底：直接换内联透明占位地址（不经 React state，重渲染不丢）；key 保证换图后重置
         const el = e.currentTarget;
+        loadedUrls.delete(src);
         delete el.dataset.loading;
         if (el.getAttribute("src") !== PLACEHOLDER_SRC) el.setAttribute("src", PLACEHOLDER_SRC);
       }}

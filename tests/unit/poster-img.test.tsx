@@ -2,12 +2,13 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { PosterImg } from "@/components/poster-img";
+import { PosterImg, resetLoadedPosterUrlsForTest } from "@/components/poster-img";
 
 /** 全站封面组件：懒加载属性与破图兜底（0001 计划 §2.6） */
 describe("PosterImg", () => {
   afterEach(() => {
     cleanup();
+    resetLoadedPosterUrlsForTest();
   });
 
   it("默认懒加载 + 异步解码 + 无 Referer", () => {
@@ -86,5 +87,24 @@ describe("PosterImg", () => {
     // 同 src 父组件重渲染（如 alt/style 变更）不能把已加载完成的图重新标回 loading
     rerender(<PosterImg src="/cover.jpg" alt="加载中剧" className="extra" />);
     expect((screen.getByAltText("加载中剧") as HTMLImageElement).dataset.loading).toBeUndefined();
+  });
+
+  it("已加载成功过的封面卸载重挂载时不再挂 data-loading 且同步解码（防返回闪屏）", () => {
+    const first = render(<PosterImg src="/cached-cover.jpg" alt="缓存剧" />);
+    const img1 = screen.getByAltText("缓存剧") as HTMLImageElement;
+    expect(img1.dataset.loading).toBe("1");
+    expect(img1.getAttribute("loading")).toBe("lazy");
+    expect(img1.getAttribute("decoding")).toBe("async");
+
+    fireEvent.load(img1);
+    expect(img1.dataset.loading).toBeUndefined();
+    first.unmount();
+
+    // 模拟详情页返回重新挂载：命中会话缓存，不挂 data-loading，立即 eager + sync 解码
+    render(<PosterImg src="/cached-cover.jpg" alt="缓存剧" />);
+    const img2 = screen.getByAltText("缓存剧") as HTMLImageElement;
+    expect(img2.dataset.loading).toBeUndefined();
+    expect(img2.getAttribute("loading")).toBe("eager");
+    expect(img2.getAttribute("decoding")).toBe("sync");
   });
 });

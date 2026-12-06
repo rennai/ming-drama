@@ -48,8 +48,12 @@ function PlayProgressImpl({
   const pct = dispDur > 0 ? Math.min(100, Math.max(0, (dispPos / dispDur) * 100)) : 0;
   const bufPct = dispDur > 0 ? Math.min(100, Math.max(0, (buffered / dispDur) * 100)) : 0;
 
-  const ratioFromPointer = (el: HTMLElement, clientX: number) => {
+  const ratioFromPointer = (el: HTMLElement, clientX: number, clientY: number) => {
     const rect = el.getBoundingClientRect();
+    // 横屏 CSS 旋转 90° 时进度条视觉水平轴对应视口 Y 轴
+    if (rect.height > rect.width) {
+      return rect.height > 0 ? Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)) : 0;
+    }
     return rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0;
   };
   const durNow = () => {
@@ -64,7 +68,7 @@ function PlayProgressImpl({
     const el = e.currentTarget;
     el.setPointerCapture?.(e.pointerId);
     dragRef.current = { active: true, pointerId: e.pointerId };
-    clock.set({ scrubSec: ratioFromPointer(el, e.clientX) * dur });
+    clock.set({ scrubSec: ratioFromPointer(el, e.clientX, e.clientY) * dur });
     wakeUi();
   };
 
@@ -72,7 +76,7 @@ function PlayProgressImpl({
     e.stopPropagation();
     const dur = durNow();
     if (dur <= 0) return;
-    const ratio = ratioFromPointer(e.currentTarget, e.clientX);
+    const ratio = ratioFromPointer(e.currentTarget, e.clientX, e.clientY);
     const sec = ratio * dur;
     if (dragRef.current.active && dragRef.current.pointerId === e.pointerId) {
       clock.set({ scrubSec: sec });
@@ -91,7 +95,7 @@ function PlayProgressImpl({
     } catch {
       /* capture 已被释放等场景忽略 */
     }
-    const sec = ratioFromPointer(e.currentTarget, e.clientX) * durNow();
+    const sec = ratioFromPointer(e.currentTarget, e.clientX, e.clientY) * durNow();
     clock.set({ scrubSec: null });
     seekToSec(sec);
     wakeUi();

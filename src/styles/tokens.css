@@ -44,7 +44,7 @@
       color-mix(in srgb, var(--bg-canvas) 34%, transparent) 58%,
       transparent 78%
     ),
-    linear-gradient(180deg, rgba(0, 0, 0, 0.45), transparent 26%);
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-canvas) 52%, transparent), transparent 26%);
 
   /* 恒定媒体浮层（On-Media / Cinema Overlay，跨亮暗不变） */
   --media-bg: #000000;
