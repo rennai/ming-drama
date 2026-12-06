@@ -16,6 +16,7 @@
 
 ### 变更
 - e2e 测试视频改为直接复制内置资产，移除 ffmpeg 死代码回退。
+- 生产依赖审计修复：`argon2 → cross-env` 传递依赖 `cross-spawn` 经 pnpm override 升至 7.1.2，消除 1 个 critical + 2 个 high 供应链漏洞（Windows 命令注入），发版流水线安全审计关卡恢复通过。
 
 ## [0.3.0] - 2026-11-29
 
