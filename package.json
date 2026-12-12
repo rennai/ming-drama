@@ -1,6 +1,6 @@
 {
   "name": "ming-drama",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "MingDrama（小明短剧）— 自托管的多人短剧点播网站",
   "license": "MIT",
