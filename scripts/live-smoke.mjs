@@ -308,6 +308,7 @@ ${rows.map((r, i) => `| ${i + 1} | ${r.item} | ${r.status} | ${r.detail} |`).joi
 `;
   const reportPath = path.join(root, ".smoke-live", "report.md");
   writeFileSync(reportPath, md);
+  require("./ts-require.cjs").search.closeSearchSession();
   console.log(`\n报告已写入 .smoke-live/report.md — 通过 ${pass} / 阻塞 ${blocked} / 缺陷 ${defects}`);
   if (defects > 0) process.exit(2);
 }

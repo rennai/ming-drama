@@ -65,13 +65,20 @@ export default function SeriesPage() {
     patchSeriesPlayPref(prefKey, { quality: next });
     setQState({ key: prefKey, value: next });
   };
-  const [seq, setSeq] = useState<SeriesDetail["summary"][]>([]);
+  const [tick, setTick] = useState(0);
+  const seqKey = `${activeSource}:${sid}:${tick}`;
+  const [seqState, setSeqState] = useState<{
+    key: string;
+    items: SeriesDetail["summary"][];
+    done: boolean;
+  }>({ key: "", items: [], done: false });
+  const seq = seqState.key === seqKey ? seqState.items : [];
+  const seqLoading = !sid || seqState.key !== seqKey || !seqState.done;
   const [hist, setHist] = useState<{ ep: number; pos: number } | null>(null);
   const [seqOpen, setSeqOpen] = useState(false);
   const [dlBusy, setDlBusy] = useState(false);
   const [dlProg, setDlProg] = useState<{ done: number; total: number } | null>(null);
   const [err, setErr] = useState("");
-  const [tick, setTick] = useState(0);
 
   useEffect(() => {
     if (!sid) return; // 路由参数未就绪时不发请求
@@ -99,9 +106,11 @@ export default function SeriesPage() {
     api
       .get<{ items: SeriesDetail["summary"][] }>(withSource(`/api/series/${sid}/sequel`, source))
       .then((s) => {
-        if (!cancelled) setSeq(s.items);
+        if (!cancelled) setSeqState({ key: seqKey, items: s.items, done: true });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setSeqState({ key: seqKey, items: [], done: true });
+      });
     api
       .get<{ items: { seriesId: string; source: string; lastEp: number; positionSec: number }[] }>(
         `/api/history?seriesId=${encodeURIComponent(sid)}&source=${encodeURIComponent(activeSource)}`,
@@ -117,7 +126,7 @@ export default function SeriesPage() {
     return () => {
       cancelled = true;
     };
-  }, [sid, source, activeSource, tick]);
+  }, [sid, source, activeSource, tick, seqKey]);
 
   if (!d)
     return (
@@ -343,7 +352,11 @@ export default function SeriesPage() {
       {/* 下一季弹层（宽屏居中、窄屏底抽屉） */}
       {seqOpen && (
         <Modal title="查找下一季" onClose={() => setSeqOpen(false)}>
-          {seq.length === 0 ? (
+          {seqLoading && seq.length === 0 ? (
+            <div className="emptyhint" style={{ padding: "16px 0" }}>
+              正在查找疑似续作…
+            </div>
+          ) : seq.length === 0 ? (
             <div className="emptyhint" style={{ padding: "16px 0" }}>
               未找到疑似续作
             </div>
@@ -360,11 +373,30 @@ export default function SeriesPage() {
                   >
                     <PosterImg src={s.cover} alt={s.title} />
                   </div>
-                  <div className="li">
+                  <div
+                    className="li"
+                    style={{ cursor: "pointer" }}
+                    onClick={() => {
+                      setSeqOpen(false);
+                      router.push(withSource(`/series/${s.id}`, s.source));
+                    }}
+                  >
                     <b>{s.title}</b>
                     <div className="m2">
-                      <span>{s.tags.join("·")}</span>
-                      <span>{s.status === "serial" ? "连载" : "完结"}</span>
+                      {s.tags.length > 0 && <span>{s.tags.join("·")}</span>}
+                      <span>
+                        {s.statusUnknown
+                          ? s.totalEps > 0
+                            ? `共 ${s.totalEps} 集`
+                            : "未知状态"
+                          : s.status === "serial"
+                            ? s.updatedEps > 0
+                              ? `更新至 ${s.updatedEps} 集`
+                              : "连载"
+                            : s.totalEps > 0
+                              ? `全 ${s.totalEps} 集`
+                              : "完结"}
+                      </span>
                     </div>
                   </div>
                   <div className="acts">

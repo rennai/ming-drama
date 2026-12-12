@@ -8,6 +8,7 @@ import type {
   SeriesSummary,
 } from "../types";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
+import { findSequelsBySearch } from "../sequel";
 import { TtlCache } from "../ttl-cache";
 
 /**
@@ -179,8 +180,8 @@ class ReelshortAdapter implements SourceAdapter {
     }
     return out;
   }
-  async sequel(): Promise<SeriesSummary[]> {
-    return [];
+  async sequel(id: string): Promise<SeriesSummary[]> {
+    return findSequelsBySearch(this, id);
   }
   async releaseDates(): Promise<string | null> {
     return null;

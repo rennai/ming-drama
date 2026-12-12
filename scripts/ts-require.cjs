@@ -5,6 +5,7 @@ register();
 const req = require("node:module").createRequire(__filename);
 module.exports = {
   hongguo: req("../src/lib/source/hongguo/index.ts"),
+  search: req("../src/lib/source/hongguo/search.ts"),
   series: req("../src/lib/source/hongguo/series.ts"),
   webBase: req("../src/lib/source/hongguo/web-base.ts"),
   sdkClient: req("../src/lib/source/hongguo/sdk-client.ts"),

@@ -10,16 +10,9 @@ import { ListRowsSkeleton } from "@/components/skeletons";
 import { useSession, useToast } from "@/components/providers";
 import { api, relTime, withSource } from "@/lib/client";
 import type { watchHistory } from "@/lib/db/schema";
+import { normalizeGroupKey } from "@/lib/source/sequel";
 
 type HistRow = typeof watchHistory.$inferSelect;
-
-/** 规范化剧名得到同剧归组键（去除末尾季/部编号，使多季归入同一组） */
-function normalizeGroupKey(title: string, fallbackId: string): string {
-  const base = title
-    .replace(/\s*(第[一二三四五六七八九十\d]+[季部]|S\d+|[（(]?[一二三四五六七八九十\dⅡⅢⅣ]+[）)]?)\s*$/i, "")
-    .trim();
-  return base || fallbackId;
-}
 
 /** 历史播放（design.md §5.7）：按剧聚合、进度筛选、批量检查更新、同剧分组、单条检测/移除 */
 

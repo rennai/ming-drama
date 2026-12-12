@@ -1,6 +1,6 @@
 import type { EpisodeDetail, PublicData, SeriesDetail, SeriesSummary } from "../types";
 import { TtlCache, extractLdJson, extractRouterData, webGet, WEB_ORIGIN, WEB_UA } from "./web-base";
-import { isSerialFromWeb } from "./catalog";
+import { isSerialFromWeb, normalizeItem, type RawItem } from "./catalog";
 
 /**
  * 分集列表 / 详情 / 公开数据（行为规格 docs/source-spec.md §5、§8）。
@@ -36,9 +36,46 @@ interface PageShape {
     series_episode_info?: { episode_cnt?: number; episode_total_cnt?: number; series_status?: number };
     vid_list?: (string | { vid?: string; vid_index?: number; title?: string })[];
   };
+  _relatedDramas?: SeriesSummary[];
 }
 
 const pageCache = new TtlCache<PageShape>(60_000, 64);
+
+function decodeHtmlAttr(raw: string): string {
+  return raw
+    .replaceAll("&quot;", '"')
+    .replaceAll("&amp;", "&")
+    .replaceAll("&#39;", "'")
+    .replaceAll("&#x27;", "'")
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">");
+}
+
+/**
+ * 从官网详情页流式 SSR 脚本（modern-run-router-data-fn）提取「相关作品 / 多季」列表（无需搜索、无风控）。
+ */
+export function extractRelatedDramas(html: string): SeriesSummary[] {
+  const re = /data-fn-args=(['"])([\s\S]*?)\1/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html))) {
+    const raw = m[2];
+    if (!raw || !raw.includes("relatedDramas")) continue;
+    try {
+      const parsed = JSON.parse(decodeHtmlAttr(raw)) as unknown;
+      if (!Array.isArray(parsed) || parsed[0] !== "detail_page" || parsed[1] !== "recommendations") {
+        continue;
+      }
+      const payload = parsed[2] as { relatedDramas?: RawItem[] } | undefined;
+      if (!Array.isArray(payload?.relatedDramas)) continue;
+      return payload.relatedDramas
+        .map((item) => normalizeItem(item))
+        .filter((x): x is SeriesSummary => x !== null);
+    } catch {
+      /* 跳过格式异常的流式片段 */
+    }
+  }
+  return [];
+}
 
 /**
  * 页面 loader 里找目标条目：按内容特征（_layout 条目不含业务字段）。
@@ -65,6 +102,9 @@ async function fetchPage(url: string, kind: "player" | "detail"): Promise<PageSh
     const loader = (data?.loaderData ?? {}) as Record<string, PageShape | null>;
     const page = pickPage(loader, kind);
     if (!page) throw new Error(kind === "player" ? "PLAYER_SCHEMA" : "DETAIL_SCHEMA");
+    if (kind === "detail") {
+      page._relatedDramas = extractRelatedDramas(html);
+    }
     return page;
   });
 }
@@ -73,6 +113,12 @@ const playerPage = (sid: string): Promise<PageShape> => fetchPage(`${WEB_ORIGIN}
 
 const detailPage = (sid: string): Promise<PageShape> =>
   fetchPage(`${WEB_ORIGIN}/detail?series_id=${sid}`, "detail");
+
+/** 详情页原生返回的相关剧集/同系列多季列表 */
+export async function fetchRelatedDramas(seriesId: string): Promise<SeriesSummary[]> {
+  const page = await detailPage(seriesId);
+  return page._relatedDramas ?? [];
+}
 
 export interface EpisodeListResult {
   episodes: EpisodeDetail[];

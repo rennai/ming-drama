@@ -16,12 +16,14 @@ import * as catalogMod from "./catalog";
 import { searchWeb, HongguoSearchError } from "./search";
 import {
   fetchPublicDetails,
+  fetchRelatedDramas,
   fetchReleaseDate,
   fetchSeriesDetail,
   fetchPublicFallbackPlayUrl,
   fetchWebEpisodeList,
   fetchWebPlayUrl,
 } from "./series";
+import { parseSeasonInfo, rankSequelCandidates } from "../sequel";
 import { SDK_BATCH, getSdkClient, type SdkVideo } from "./sdk-client";
 import { parseSdkModel } from "./sdk-model";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
@@ -137,7 +139,9 @@ class HongguoAdapter implements SourceAdapter {
       const items = await searchWeb(q);
       return { source: this.id, sourceLabel: this.label, items, hasMore: false };
     } catch (e) {
-      void (e instanceof HongguoSearchError);
+      const msg = e instanceof Error ? e.message : String(e);
+      const kind = e instanceof HongguoSearchError ? e.kind : "unknown";
+      console.error(`[hongguo/search] failed (${kind}): ${msg}`);
       return { source: this.id, sourceLabel: this.label, items: [], hasMore: false, failed: true };
     }
   }
@@ -378,11 +382,17 @@ class HongguoAdapter implements SourceAdapter {
     return out;
   }
   async sequel(id: string): Promise<SeriesSummary[]> {
-    const detail = await this.detail(id).catch(() => null);
-    const stem = (detail?.summary.title ?? "").replace(/[第季].*$/, "").trim();
-    if (stem.length < 2) return [];
-    const found = await searchWeb(stem).catch(() => [] as SeriesSummary[]);
-    return found.filter((s) => s.id !== id).slice(0, 6);
+    // 并行取官网详情页原生相关作品（无风控）与剧名主干；同时用主干搜官网补充其余季
+    const [detailRes, relatedRes] = await Promise.allSettled([
+      this.detail(id),
+      fetchRelatedDramas(id),
+    ]);
+    const title = detailRes.status === "fulfilled" ? detailRes.value.summary.title : "";
+    const related = relatedRes.status === "fulfilled" ? relatedRes.value : [];
+    const { stem } = parseSeasonInfo(title);
+    const searched = stem.length >= 2 ? await searchWeb(stem).catch(() => [] as SeriesSummary[]) : [];
+    if (!title) return related.filter((s) => s.id !== id).slice(0, 12);
+    return rankSequelCandidates(id, title, [...related, ...searched]);
   }
   async releaseDates(id: string): Promise<string | null> {
     return fetchReleaseDate(id);

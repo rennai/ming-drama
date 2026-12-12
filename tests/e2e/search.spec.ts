@@ -234,4 +234,50 @@ test.describe("搜索页状态闭环", () => {
     await expect(page.locator(".srel-btn")).toContainText("更多相关推荐（1 部）");
     await expect(page.locator(".srel .grid")).toHaveCount(0);
   });
+
+  test("详情页下一季弹层：加载中不闪空态、显示共 N 集并可点标题跳到续作", async ({ page }) => {
+    let releaseSequel!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseSequel = resolve;
+    });
+    await page.route("**/api/series/2/sequel*", async (route) => {
+      await gate;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          items: [
+            {
+              id: "3",
+              source: "hongguo",
+              title: "蜜梨传3",
+              cover: "/test-assets/posters/p03_changye.jpg",
+              tags: ["甜宠"],
+              status: "fin",
+              statusUnknown: true,
+              updatedEps: 71,
+              totalEps: 71,
+              heat: "",
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.goto(`${BASE}/series/2`);
+    const nextBtn = page.locator('button:has-text("下一季"):visible');
+    await expect(nextBtn).toBeVisible();
+    await nextBtn.click();
+
+    const modal = page.locator(".modal");
+    await expect(modal).toBeVisible();
+    await expect(modal).toContainText("正在查找疑似续作…");
+    await expect(modal).not.toContainText("未找到疑似续作");
+
+    releaseSequel();
+    await expect(modal).toContainText("蜜梨传3");
+    await expect(modal).toContainText("共 71 集");
+    await modal.locator(".li").click();
+    await expect(page).toHaveURL(/\/series\/3$/);
+  });
 });

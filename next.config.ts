@@ -46,7 +46,7 @@ const nextConfig: NextConfig = {
   allowedDevOrigins: resolveDevOrigins(),
   // 元数据接口轻量；私有站不用 ISR/预取（tech-stack 落地资源防护）
   poweredByHeader: false,
-  serverExternalPackages: ["better-sqlite3"],
+  serverExternalPackages: ["better-sqlite3", "jsdom"],
   // Tailwind 走 Turbopack 原生加载器（官方脚手架形态），不再经 PostCSS
   turbopack: {
     rules: {

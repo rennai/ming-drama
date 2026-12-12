@@ -8,6 +8,7 @@ import type {
   SeriesSummary,
 } from "./types";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
+import { findSequelsBySearch } from "./sequel";
 
 /**
  * 苹果 CMS 自定义源（design.md §5.11 自定义源管理；来源接口为公开标准）。
@@ -173,8 +174,8 @@ class AppleCmsAdapter implements SourceAdapter {
     }
     return out;
   }
-  async sequel(): Promise<SeriesSummary[]> {
-    return [];
+  async sequel(id: string): Promise<SeriesSummary[]> {
+    return findSequelsBySearch(this, id);
   }
   async releaseDates(): Promise<string | null> {
     return null;

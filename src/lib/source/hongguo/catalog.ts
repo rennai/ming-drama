@@ -91,9 +91,12 @@ export function normalizeItem(r: RawItem): SeriesSummary | null {
     r.series_episode_info?.episode_cnt ??
     r.episode_cnt ??
     r.episodeCount ??
+    extractTotalEps(r.episode_right_text) ??
     0;
-  // 官网榜单页只有 episodeCount、没有 episode_right_text 与 series_episode_info：标记状态未知，不硬猜完结
-  const hasStatusSignal = Boolean(r.episode_right_text || r.series_episode_info);
+  // 官网榜单页只有 episodeCount、详情相关推荐只有「共N集」：没有明确完结/连载信号时标状态未知，不硬猜完结
+  const hasStatusSignal = Boolean(
+    r.series_episode_info || (r.episode_right_text && /连载|更新至|全\d+集|完结/.test(r.episode_right_text)),
+  );
   const serial = hasStatusSignal ? isSerialFromWeb(r.episode_right_text, r.series_episode_info) : false;
   const updated = serial
     ? extractUpdatedEps(r.episode_right_text) ?? r.series_episode_info?.episode_cnt ?? total
@@ -112,6 +115,11 @@ export function normalizeItem(r: RawItem): SeriesSummary | null {
     heat: heatOf(r),
     newEps,
   };
+}
+
+function extractTotalEps(text?: string): number | null {
+  const m = text?.match(/(?:共|全)(\d+)集/);
+  return m ? Number(m[1]) : null;
 }
 
 function extractUpdatedEps(text?: string): number | null {
