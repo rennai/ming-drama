@@ -9,6 +9,9 @@ permissions:
   contents: write
   packages: write
 
+env:
+  REGISTRY_IMAGE: ghcr.io/${{ github.repository }}
+
 jobs:
   gate:
     name: Quality & Security Gate
@@ -51,11 +54,25 @@ jobs:
       - name: Production dependency audit
         run: pnpm audit --prod --audit-level=high
 
-  publish:
-    name: Build, Scan & Publish to GHCR (linux/amd64)
+  build:
+    name: Build & Scan (${{ matrix.platform }})
     needs: gate
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
     steps:
+      - name: Prepare platform pair
+        shell: bash
+        run: |
+          platform="${{ matrix.platform }}"
+          echo "PLATFORM_PAIR=${platform//\//-}" >> "$GITHUB_ENV"
+
       - uses: actions/checkout@v7
 
       - uses: docker/setup-buildx-action@v4
@@ -71,7 +88,7 @@ jobs:
         id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ${{ env.REGISTRY_IMAGE }}
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
@@ -82,11 +99,12 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
           load: true
           tags: mingdrama:scan
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=build-${{ env.PLATFORM_PAIR }}
+          cache-to: type=gha,mode=max,scope=build-${{ env.PLATFORM_PAIR }}
           # runner 层含 apt 安全补丁升级，层输入不变会被 gha 缓存冻结导致补丁失效，每次构建强制重建该阶段
           no-cache-filters: |
             runner
@@ -101,27 +119,109 @@ jobs:
           vuln-type: os,library
           severity: HIGH,CRITICAL
 
-      - name: Push image to GHCR
+      - name: Push image by digest to GHCR
         id: push
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
+          outputs: type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=build-${{ env.PLATFORM_PAIR }}
           # 与上方扫描构建同理：runner 层不走缓存，保证 Debian 安全补丁随每次发版刷新
           no-cache-filters: |
             runner
+
+      - name: Export digest
+        shell: bash
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          digest="${{ steps.push.outputs.digest }}"
+          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ env.PLATFORM_PAIR }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish Multi-Arch Manifest
+    needs: build
+    runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.manifest.outputs.digest }}
+    steps:
+      - name: Download per-platform digests
+        uses: actions/download-artifact@v8
+        with:
+          path: ${{ runner.temp }}/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.REGISTRY_IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
+      - name: Create multi-arch manifest list and push
+        id: manifest
+        shell: bash
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          METADATA: ${{ steps.meta.outputs.json }}
+        run: |
+          IMAGE="${{ env.REGISTRY_IMAGE }}"
+          OUT="$(docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$METADATA") \
+            $(printf "$IMAGE@sha256:%s " *))" || exit 1
+          echo "$OUT"
+          DIGEST="$(printf '%s' "$OUT" | grep -Eo 'sha256:[0-9a-f]{64}' | tail -n1)"
+          if [ -z "$DIGEST" ]; then
+            echo "无法从 imagetools create 输出解析 manifest digest" >&2
+            exit 1
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Inspect multi-arch image
+        shell: bash
+        run: docker buildx imagetools inspect "${{ env.REGISTRY_IMAGE }}:${{ steps.meta.outputs.version }}"
+
+  release:
+    name: Create GitHub Release
+    needs: merge
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
 
       - name: Prepare GitHub Release notes
         id: notes
         shell: bash
         run: |
-          IMAGE_LOWER="$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_LOWER="$(echo "${{ env.REGISTRY_IMAGE }}" | tr '[:upper:]' '[:lower:]')"
           VER="${GITHUB_REF_NAME#v}"
-          DIGEST="${{ steps.push.outputs.digest }}"
+          DIGEST="${{ needs.merge.outputs.digest }}"
           {
             if node scripts/extract-changelog.mjs "$GITHUB_REF_NAME" > /tmp/changelog-body.md; then
               cat /tmp/changelog-body.md
@@ -133,10 +233,10 @@ jobs:
             cat <<EOF
           ---
 
-          ### 容器镜像（\`linux/amd64\`）
+          ### 容器镜像（\`linux/amd64\` × \`linux/arm64\` 多架构 manifest list）
 
-          - 标签拉取：\`docker pull ${IMAGE_LOWER}:${VER}\`
-          - 不可变 Digest：\`${IMAGE_LOWER}@${DIGEST}\`
+          - 标签拉取：\`docker pull ${IMAGE_LOWER}:${VER}\`（Docker 按主机架构自动匹配）
+          - 不可变 Digest（manifest list）：\`${IMAGE_LOWER}@${DIGEST}\`
 
           \`\`\`bash
           MINGDRAMA_TAG=${VER} docker compose -f compose.prod.yaml pull
