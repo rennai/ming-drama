@@ -42,6 +42,7 @@ export interface SourceAdapter {
     ep: number,
     quality: string,
     userId: string,
+    opts?: { refresh?: boolean },
   ): Promise<PlayLinkResult>;
   downloadLinks(id: string, eps: number[], quality: string, fileNames: string[]): Promise<DownloadItem[]>;
   sequel(id: string): Promise<SeriesSummary[]>;

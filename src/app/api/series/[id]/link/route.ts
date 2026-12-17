@@ -9,6 +9,7 @@ import { createTicket } from "@/lib/media-ticket";
 const bodySchema = z.object({
   ep: z.coerce.number().int().min(1),
   quality: z.string().default("auto"),
+  refresh: z.boolean().optional().default(false),
 });
 
 /**
@@ -29,14 +30,14 @@ export const POST = withAuth<{ id: string }>(async ({ req, params, session }) =>
     return bodySchema.safeParse(raw);
   })();
   if (!parsed || !parsed.success) return jsonError("INVALID_PARAMS", "参数不合法", 400);
-  const { ep, quality } = parsed.data;
+  const { ep, quality, refresh } = parsed.data;
 
   const adapter = getAdapterFromQuery(req.nextUrl.searchParams);
   if (!adapter) return jsonError("NO_SOURCE", "没有可用来源", 503);
 
   let link;
   try {
-    link = await adapter.playLink(params.id, ep, quality, session.user.id);
+    link = await adapter.playLink(params.id, ep, quality, session.user.id, { refresh });
   } catch (e) {
     return jsonError(
       "LINK_FAILED",

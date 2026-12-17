@@ -11,7 +11,7 @@ vi.mock("@/lib/source/hongguo/sdk-client", () => ({
 
 import { adapter } from "@/lib/source/hongguo";
 import { getSdkClient, type SdkClient, type SdkVideo } from "@/lib/source/hongguo/sdk-client";
-import { fetchEpisodeList } from "@/lib/source/hongguo/series";
+import { fetchEpisodeList, fetchWebPlayUrl } from "@/lib/source/hongguo/series";
 
 /**
  * 红果分集锁定判定与取链走向（行为规格 docs/source-spec.md §5、§6.1-兜底、§12；decisions #46、#47、#73）。
@@ -53,15 +53,21 @@ const sdkVideo = (url = SDK_URL, video = VIDS[5]!): SdkVideo => ({
 
 /** 可逐项配置的签名库线路替身 */
 function fakeSdk(options: { videos?: SdkVideo[]; vids?: string[]; error?: Error } = {}): SdkClient {
+  const cache = new Map<string, SdkVideo>();
   return {
     resolveMany: vi.fn(async (videos: readonly string[]) => {
       if (options.error) throw options.error;
+      const matched = (options.videos ?? []).filter((v) => videos.includes(v.video));
+      for (const item of matched) cache.set(item.video, item);
       return {
-        videos: new Map((options.videos ?? []).filter((v) => videos.includes(v.video)).map((v) => [v.video, v])),
+        videos: new Map(matched.map((v) => [v.video, v])),
         userAgent: "ua",
       };
     }),
-    cached: vi.fn((video: string) => (options.videos ?? []).find((v) => v.video === video)),
+    cached: vi.fn((video: string) => cache.get(video)),
+    invalidate: vi.fn((video: string) => {
+      cache.delete(video);
+    }),
     episodeVids: vi.fn(async () => {
       if (options.error) throw options.error;
       return options.vids ?? [];
@@ -193,7 +199,7 @@ describe("红果取链顺序", () => {
       { quality: "1080P", codec: "hevc", width: 1080, height: 1924, encrypted: true, key: KEY, url: SDK_URL, size: 6335959 },
       { quality: "360P", codec: "hevc", width: 360, height: 642, encrypted: true, key: "0123456789abcdef0123456789abcdef", url: "https://v95-reading-video.qznovelvod.com/sdk/360.mp4" },
     ]);
-    expect(sdk!.resolveMany).toHaveBeenCalledWith(["606"]);
+    expect(sdk!.resolveMany).toHaveBeenCalledWith(["606", "607", "608"]);
     expect(webCalls()).toBe(0);
   });
 
@@ -327,7 +333,7 @@ describe("官网只列公开的前几集时（2026-11-27 起的页面形状）",
     expect(link.url).toBe(SDK_URL);
     expect(link.variants[0]).toMatchObject({ encrypted: true, key: KEY });
     expect(sdk!.episodeVids).toHaveBeenCalledWith("77000020");
-    expect(sdk!.resolveMany).toHaveBeenCalledWith(["7006"]);
+    expect(sdk!.resolveMany).toHaveBeenCalledWith(["7006", "7007", "7008", "7009", "7010"]);
     expect(webCalls()).toBe(0);
   });
 
@@ -471,5 +477,100 @@ describe("官网直链只是试看流时", () => {
     expect(link.unplayable).toBe(true);
     expect(link.unplayableReason).toContain("官网:只有试看流");
     expect(link.unplayableReason).toContain("兜底:UPSTREAM_public_fallback_unavailable");
+  });
+});
+
+describe("滑动窗口预取、官网风控降级与瞬态失败不缓存", () => {
+  it("官网直链页返回 __ac_nonce/TTGCaptcha 风控页时 reason 记为 WEB_RISK_CONTROL 而非 PLAYER_SCHEMA", async () => {
+    fetchMock.mockImplementation(async () =>
+      new Response("<html><script>var __ac_nonce='abc';TTGCaptcha.init({});</script></html>", { status: 200 }),
+    );
+    await expect(fetchWebPlayUrl("77000096", TOKENS[0]!)).resolves.toEqual({
+      url: null,
+      protectedPlayback: false,
+      reason: "WEB_RISK_CONTROL",
+    });
+  });
+
+  it("点播按 8 集滑动窗口批量预取：第 1 集一次取 1-8 集，第 2-8 集零次请求上游，第 9 集取 9-10 集", async () => {
+    pageShape = "token";
+    sdk = fakeSdk({
+      vids: APP_VIDS,
+      videos: APP_VIDS.map((vid) => sdkVideo(`${SDK_URL}?v=${vid}`, vid)),
+    });
+    const first = await adapter.playLink("77000090", 1, "auto", "u1");
+    expect(first.url).toBe(`${SDK_URL}?v=7001`);
+    expect(sdk!.resolveMany).toHaveBeenCalledTimes(1);
+    expect(sdk!.resolveMany).toHaveBeenLastCalledWith(APP_VIDS.slice(0, 8));
+
+    for (let ep = 2; ep <= 8; ep++) {
+      const link = await adapter.playLink("77000090", ep, "auto", "u1");
+      expect(link.url).toBe(`${SDK_URL}?v=${APP_VIDS[ep - 1]}`);
+    }
+    expect(sdk!.resolveMany).toHaveBeenCalledTimes(1);
+
+    const ninth = await adapter.playLink("77000090", 9, "auto", "u1");
+    expect(ninth.url).toBe(`${SDK_URL}?v=7009`);
+    expect(sdk!.resolveMany).toHaveBeenCalledTimes(2);
+    expect(sdk!.resolveMany).toHaveBeenLastCalledWith(APP_VIDS.slice(8, 10));
+  });
+
+  it("官网返回 __ac_nonce/TTGCaptcha 风控页时：启用签名库仍可走 episodeVids 播放，未启用则抛 WEB_RISK_CONTROL", async () => {
+    const orig = fetchMock.getMockImplementation() as (input: RequestInfo | URL) => Promise<Response>;
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const u = new URL(String(input));
+      if (u.pathname.startsWith("/player/")) {
+        return new Response("<html><script>var __ac_nonce='abc';TTGCaptcha.init({});</script></html>", { status: 200 });
+      }
+      return orig(input);
+    });
+
+    sdk = fakeSdk({ vids: APP_VIDS, videos: [sdkVideo(SDK_URL, "7006")] });
+    const ok = await adapter.playLink("77000091", 6, "auto", "u1");
+    expect(ok.url).toBe(SDK_URL);
+
+    sdk = null;
+    await expect(adapter.playLink("77000092", 1, "auto", "u1")).rejects.toThrow("WEB_RISK_CONTROL");
+  });
+
+  it("签名库 episodeVids 瞬态失败不进缓存：下次点播重新请求并成功", async () => {
+    pageShape = "token";
+    let calls = 0;
+    sdk = {
+      ...fakeSdk({ vids: APP_VIDS, videos: [sdkVideo(SDK_URL, "7006")] }),
+      episodeVids: vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("transient");
+        return APP_VIDS;
+      }),
+    };
+
+    const first = await adapter.playLink("77000093", 6, "auto", "u1");
+    expect(first.unplayable).toBe(true);
+
+    const second = await adapter.playLink("77000093", 6, "auto", "u1");
+    expect(second.url).toBe(SDK_URL);
+    expect(sdk.episodeVids).toHaveBeenCalledTimes(2);
+  });
+
+  it("refresh=true 时仅清掉当前集模型缓存并重取，同批其余集仍走缓存", async () => {
+    pageShape = "token";
+    sdk = fakeSdk({
+      vids: APP_VIDS,
+      videos: APP_VIDS.map((vid) => sdkVideo(`${SDK_URL}?v=${vid}`, vid)),
+    });
+    await adapter.playLink("77000094", 1, "auto", "u1");
+    expect(sdk!.resolveMany).toHaveBeenCalledTimes(1);
+
+    await adapter.playLink("77000094", 2, "auto", "u1");
+    expect(sdk!.resolveMany).toHaveBeenCalledTimes(1);
+
+    await adapter.playLink("77000094", 2, "auto", "u1", { refresh: true });
+    expect(sdk!.invalidate).toHaveBeenCalledWith("7002");
+    expect(sdk!.resolveMany).toHaveBeenCalledTimes(2);
+    expect(sdk!.resolveMany).toHaveBeenLastCalledWith(APP_VIDS.slice(1, 9));
+
+    await adapter.playLink("77000094", 3, "auto", "u1");
+    expect(sdk!.resolveMany).toHaveBeenCalledTimes(2);
   });
 });

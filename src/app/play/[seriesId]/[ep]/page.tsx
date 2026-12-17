@@ -44,11 +44,39 @@ import { createPlayClock, fmtClock } from "./_components/use-play-clock";
 const SPEEDS = ["0.5×", "0.75×", "1.0×", "1.25×", "1.5×", "2.0×"];
 const QUALITIES = ["auto", "1080P", "720P", "540P"] as const;
 const RANGE_SIZE = 50;
-const PRELOAD_TTL_MS = 90_000;
+const PRELOAD_TTL_MS = 8 * 60_000;
+const RETRY_COOLDOWN_MS = 3_000;
 const DETAIL_TTL_MS = 120_000;
 
 /** 下一集预热缓存：切集时直接复用，省掉一次服务端取链往返 */
 const preloadCache = new Map<string, { link: PlayLinkResponse; ts: number }>();
+/** 在途取链请求去重表：避免预取与切集并发打重复 /link */
+const linkInFlight = new Map<string, Promise<PlayLinkResponse>>();
+
+function requestPlayLink(
+  cacheKey: string,
+  sid: string,
+  ep: number,
+  quality: string,
+  source?: string,
+  bypassCache = false,
+): Promise<PlayLinkResponse> {
+  if (!bypassCache) {
+    const existing = linkInFlight.get(cacheKey);
+    if (existing) return existing;
+  }
+  const promise = api
+    .post<PlayLinkResponse>(withSource(`/api/series/${sid}/link`, source), {
+      ep,
+      quality,
+      ...(bypassCache ? { refresh: true } : {}),
+    })
+    .finally(() => {
+      if (linkInFlight.get(cacheKey) === promise) linkInFlight.delete(cacheKey);
+    });
+  linkInFlight.set(cacheKey, promise);
+  return promise;
+}
 /** 剧集详情与收藏态内存缓存：同剧进入/重挂载首帧即有封面与选集，消除黑屏闪烁 */
 const detailCache = new Map<string, { data: SeriesDetail; ts: number }>();
 const favCache = new Map<string, boolean>();
@@ -408,7 +436,7 @@ export default function PlayPage() {
     prefetchedDir: 0,
   });
   const desktopClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const prefetchInFlightRef = useRef(new Set<string>());
+  const lastRetryAtRef = useRef(0);
 
   const patchLink = useCallback(
     (patch: Partial<Omit<EpLinkState, "key">>) => {
@@ -586,10 +614,7 @@ export default function PlayPage() {
       }
       patchLink({ loading: true, failMsg: "" });
       try {
-        const r = await api.post<PlayLinkResponse>(withSource(`/api/series/${sid}/link`, source), {
-          ep: cur,
-          quality: q,
-        });
+        const r = await requestPlayLink(cacheKey, sid, cur, q, source, Boolean(opts?.bypassCache));
         if (r.unplayable) {
           patchLink({
             link: null,
@@ -650,8 +675,7 @@ export default function PlayPage() {
         cancelled = true;
       };
     }
-    api
-      .post<PlayLinkResponse>(withSource(`/api/series/${sid}/link`, source), { ep: cur, quality })
+    requestPlayLink(cacheKey, sid, cur, quality, source)
       .then(applyResult)
       .catch((e) => {
         if (cancelled) return;
@@ -700,10 +724,8 @@ export default function PlayPage() {
     (targetEp: number | null) => {
       if (!targetEp || !detail) return;
       const cacheKey = `${seriesKey}:${targetEp}:${quality}`;
-      if (readPreload(cacheKey) || prefetchInFlightRef.current.has(cacheKey)) return;
-      prefetchInFlightRef.current.add(cacheKey);
-      api
-        .post<PlayLinkResponse>(withSource(`/api/series/${sid}/link`, source), { ep: targetEp, quality })
+      if (readPreload(cacheKey) || linkInFlight.has(cacheKey)) return;
+      requestPlayLink(cacheKey, sid, targetEp, quality, source)
         .then((r) => {
           if (!r.unplayable && r.url) {
             writePreload(cacheKey, r);
@@ -711,19 +733,16 @@ export default function PlayPage() {
             setPreloadTick((n) => n + 1);
           }
         })
-        .catch(() => {})
-        .finally(() => {
-          prefetchInFlightRef.current.delete(cacheKey);
-        });
+        .catch(() => {});
     },
     [detail, seriesKey, sid, source, quality],
   );
 
-  // 预热下一集（常驻开启）：缓存进 preloadCache，切集秒开
+  // 预热下一集（当前集起播就绪后再预取，避免与当前集取链并发或在失败时雪上加霜）
   useEffect(() => {
-    if (locked || isLockedEp || !detail || !nextEp) return;
+    if (locked || isLockedEp || !detail || !nextEp || !link || !videoReady) return;
     prefetchEp(nextEp);
-  }, [locked, isLockedEp, detail, nextEp, prefetchEp]);
+  }, [locked, isLockedEp, detail, nextEp, link, videoReady, prefetchEp]);
 
   // 加密流下一集后台预解密（0003 §2.3）：当前集起播稳定后延迟 1.5s 触发（不抢首帧带宽），
   // 预取预热直链对应的加密流并解密进单槽缓存；usePlaySource 优先命中，上滑/切集瞬间起播
@@ -2143,14 +2162,22 @@ export default function PlayPage() {
                   <button
                     className="btn pri"
                     onClick={() => {
-                      patchLink({ failMsg: "" });
                       if (softFailed) {
+                        patchLink({ failMsg: "" });
                         patchPlay((s) => ({ soft: "idle", softAttempt: s.softAttempt + 1 }));
                         toast("正在重试播放");
                       } else if (play.error) {
+                        patchLink({ failMsg: "" });
                         play.retry();
                         toast("正在重试解密");
                       } else {
+                        const now = Date.now();
+                        if (now - lastRetryAtRef.current < RETRY_COOLDOWN_MS) {
+                          toast("请稍后再试");
+                          return;
+                        }
+                        lastRetryAtRef.current = now;
+                        patchLink({ failMsg: "" });
                         void fetchLink(quality, { bypassCache: true, forceStart: true });
                         toast("已重试取链");
                       }

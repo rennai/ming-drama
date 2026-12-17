@@ -29,10 +29,11 @@ interface Detail extends SeriesDetail {
 /** 详情失败原因转用户可读文案（WEB_HTTP_404=官网侧不存在/已下架；其余按类映射） */
 function friendlyDetailError(e: unknown): string {
   const m = e instanceof Error ? e.message : String(e);
+  if (/WEB_RISK_CONTROL/.test(m)) return "红果官网触发风控验证，请稍后重试或更换出口网络";
   if (/WEB_HTTP_404/.test(m)) return "该剧在红果官网不存在或已下架";
   if (/WEB_HTTP_429/.test(m)) return "红果官网限流，请稍后重试";
   if (/WEB_HTTP_5|HTTP_5/.test(m)) return "红果官网暂时不可用，请稍后重试";
-  if (/限流|不可用|不存在|下架/.test(m)) return m;
+  if (/限流|不可用|不存在|下架|风控/.test(m)) return m;
   return "详情获取失败，请重试";
 }
 
@@ -82,8 +83,7 @@ export default function SeriesPage() {
 
   useEffect(() => {
     if (!sid) return; // 路由参数未就绪时不发请求
-    // 并行拉数（0003 计划 §2.1）：详情、收藏态、观看进度、下一季互不等待，
-    // 收藏/历史走单剧精准查询，消除「详情→其余三个」的串行瀑布与全量拉表
+    // 并行拉数（0003 计划 §2.1）：详情、收藏态、观看进度互不等待；下一季改为点开弹层时懒加载，减少无效搜网页请求
     let cancelled = false;
     api
       .get<Detail>(withSource(`/api/series/${sid}`, source))
@@ -104,14 +104,6 @@ export default function SeriesPage() {
         if (!cancelled) setFav(false);
       });
     api
-      .get<{ items: SeriesDetail["summary"][] }>(withSource(`/api/series/${sid}/sequel`, source))
-      .then((s) => {
-        if (!cancelled) setSeqState({ key: seqKey, items: s.items, done: true });
-      })
-      .catch(() => {
-        if (!cancelled) setSeqState({ key: seqKey, items: [], done: true });
-      });
-    api
       .get<{ items: { seriesId: string; source: string; lastEp: number; positionSec: number }[] }>(
         `/api/history?seriesId=${encodeURIComponent(sid)}&source=${encodeURIComponent(activeSource)}`,
       )
@@ -126,7 +118,23 @@ export default function SeriesPage() {
     return () => {
       cancelled = true;
     };
-  }, [sid, source, activeSource, tick, seqKey]);
+  }, [sid, source, activeSource, tick]);
+
+  useEffect(() => {
+    if (!seqOpen || !sid || seqState.key === seqKey) return;
+    let cancelled = false;
+    api
+      .get<{ items: SeriesDetail["summary"][] }>(withSource(`/api/series/${sid}/sequel`, source))
+      .then((s) => {
+        if (!cancelled) setSeqState({ key: seqKey, items: s.items, done: true });
+      })
+      .catch(() => {
+        if (!cancelled) setSeqState({ key: seqKey, items: [], done: true });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [seqOpen, sid, source, seqKey, seqState.key]);
 
   if (!d)
     return (

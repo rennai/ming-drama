@@ -1,4 +1,5 @@
 import type { EpisodeDetail, PublicData, SeriesDetail, SeriesSummary } from "../types";
+import { upstreamFetch } from "@/lib/upstream-proxy";
 import { TtlCache, extractLdJson, extractRouterData, webGet, WEB_ORIGIN, WEB_UA } from "./web-base";
 import { isSerialFromWeb, normalizeItem, type RawItem } from "./catalog";
 
@@ -39,7 +40,7 @@ interface PageShape {
   _relatedDramas?: SeriesSummary[];
 }
 
-const pageCache = new TtlCache<PageShape>(60_000, 64);
+const pageCache = new TtlCache<PageShape>(5 * 60_000, 64);
 
 function decodeHtmlAttr(raw: string): string {
   return raw
@@ -95,13 +96,18 @@ function pickPage(loader: Record<string, PageShape | null>, kind: "player" | "de
   );
 }
 
+const isWebRiskPage = (html: string): boolean => /__ac_nonce|byted_acrawler|TTGCaptcha/i.test(html);
+
 async function fetchPage(url: string, kind: "player" | "detail"): Promise<PageShape> {
   return pageCache.get(`${kind}|${url}`, async () => {
     const html = await webGet(url, { referer: `${WEB_ORIGIN}/` });
     const data = extractRouterData(html);
     const loader = (data?.loaderData ?? {}) as Record<string, PageShape | null>;
     const page = pickPage(loader, kind);
-    if (!page) throw new Error(kind === "player" ? "PLAYER_SCHEMA" : "DETAIL_SCHEMA");
+    if (!page) {
+      if (isWebRiskPage(html)) throw new Error("WEB_RISK_CONTROL");
+      throw new Error(kind === "player" ? "PLAYER_SCHEMA" : "DETAIL_SCHEMA");
+    }
     if (kind === "detail") {
       page._relatedDramas = extractRelatedDramas(html);
     }
@@ -263,7 +269,11 @@ export async function fetchWebPlayUrl(seriesId: string, vid: string): Promise<We
       const u = String(ld.contentUrl);
       if (u.includes(`/video/public/${vid}/`)) return { url: unwrap(u), protectedPlayback: false };
     }
-    return { url: null, protectedPlayback: false, reason: "PLAYER_SCHEMA" };
+    return {
+      url: null,
+      protectedPlayback: false,
+      reason: isWebRiskPage(html) ? "WEB_RISK_CONTROL" : "PLAYER_SCHEMA",
+    };
   }
   const seo = page.publicVideoSeo ?? {};
   const seoMatch =
@@ -323,7 +333,7 @@ export async function fetchPublicFallbackPlayUrl(vid: string): Promise<FallbackL
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 6000);
   try {
-    const res = await fetch(`${WEB_ORIGIN}/api/video/protected/fallback-play-info`, {
+    const res = await upstreamFetch(`${WEB_ORIGIN}/api/video/protected/fallback-play-info`, {
       method: "POST",
       signal: controller.signal,
       headers: {

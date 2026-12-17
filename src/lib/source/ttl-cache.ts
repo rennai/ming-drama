@@ -70,6 +70,10 @@ export class TtlCache<T> {
     }
     this.store.set(key, { at: Date.now(), value });
   }
+  /** 删除单条缓存 */
+  delete(key: string): void {
+    this.store.delete(key);
+  }
   invalidate(prefix?: string): void {
     if (!prefix) this.store.clear();
     else for (const k of [...this.store.keys()]) if (k.startsWith(prefix)) this.store.delete(k);

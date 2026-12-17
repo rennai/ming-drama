@@ -118,6 +118,15 @@ describe("行协议与缓存", () => {
     expect(spawned[0]!.received[1]).toEqual({ id: 2, videos: ["13"], contentType: "1004" }); // 12 走缓存
     spawned[0]!.reply(batchReply(2, ["13"]));
     expect([...(await second).videos.keys()]).toEqual(["12", "13"]);
+
+    client.invalidate("11");
+    expect(client.cached("11")).toBeUndefined();
+    expect(client.cached("12")?.video).toBe("12");
+    const third = client.resolveMany(["11", "12"]);
+    await vi.waitFor(() => expect(spawned[0]?.received).toHaveLength(3));
+    expect(spawned[0]!.received[2]).toEqual({ id: 3, videos: ["11"], contentType: "1004" });
+    spawned[0]!.reply(batchReply(3, ["11"]));
+    expect([...(await third).videos.keys()]).toEqual(["12", "11"]);
   });
 
   it("超过 8 个分集分成多批", async () => {
@@ -152,6 +161,18 @@ describe("行协议与缓存", () => {
     expect(await work).toEqual(vids);
 
     expect(await client.episodeVids(sid)).toEqual(vids);
+    expect(spawned[0]!.received).toHaveLength(1);
+  });
+
+  it("并发请求同一剧号的分集表时只向子进程发一次 IPC 请求", async () => {
+    const sid = "7705824595416190099";
+    const vids = ["7705826165692304409", "7705826348597529625"];
+    const a = client.episodeVids(sid);
+    const b = client.episodeVids(sid);
+    await vi.waitFor(() => expect(spawned[0]?.received).toHaveLength(1));
+    spawned[0]!.reply({ id: 1, ok: true, vids });
+    expect(await a).toEqual(vids);
+    expect(await b).toEqual(vids);
     expect(spawned[0]!.received).toHaveLength(1);
   });
 

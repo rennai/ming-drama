@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
+import { upstreamFetch } from "@/lib/upstream-proxy";
 
 /** 官网请求公共档案（行为规格 docs/source-spec.md §1） */
 export const WEB_UA =
@@ -20,7 +21,7 @@ export async function webGet(url: string, opts: FetchOpts = {}): Promise<string>
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 10_000);
   try {
-    const res = await fetch(url, {
+    const res = await upstreamFetch(url, {
       signal: controller.signal,
       redirect: "follow",
       headers: {

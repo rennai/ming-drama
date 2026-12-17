@@ -4,7 +4,7 @@ import { jsonError, withAuth } from "@/lib/api";
 import { getDb } from "@/lib/db/client";
 import { watchHistory } from "@/lib/db/schema";
 import { and, eq } from "drizzle-orm";
-import { getAdapter } from "@/lib/source";
+import { getAdapter, isFixedMode } from "@/lib/source";
 
 const bodySchema = z.object({
   scope: z.enum(["all", "top-season", "unfinished", "exclude-low"]).default("all"),
@@ -35,6 +35,8 @@ export const POST = withAuth(async ({ req, session }) => {
     const ids = new Set(parsed.data.seriesIds);
     rows = rows.filter((r) => ids.has(r.seriesId));
   } else {
+    // 批量检查更新时跳过已达总集数的完结剧，减少无效打官网
+    rows = rows.filter((r) => !(r.totalEps > 0 && r.updatedEps >= r.totalEps));
     const scope = parsed.data.scope;
     if (scope === "unfinished") rows = rows.filter((r) => !r.done);
     if (scope === "top-season") {
@@ -69,17 +71,30 @@ export const POST = withAuth(async ({ req, session }) => {
     failed: boolean;
   }[] = [];
   const now = Date.now();
+  let riskBlocked = false;
+  let upstreamCalls = 0;
   for (const r of rows) {
+    if (riskBlocked) {
+      results.push({ seriesId: r.seriesId, newEps: 0, updatedEps: r.updatedEps, failed: true });
+      continue;
+    }
     let updated = r.updatedEps;
     let failed = false;
     // 按各条记录自己的来源取详情
     const adapter = getAdapter(r.source);
     if (adapter) {
+      if (!isFixedMode() && upstreamCalls > 0) {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+      upstreamCalls += 1;
       try {
         const d = await adapter.detail(r.seriesId);
         updated = d.summary.updatedEps;
-      } catch {
+      } catch (e) {
         failed = true;
+        if (e instanceof Error && /WEB_RISK_CONTROL|WEB_HTTP_429/.test(e.message)) {
+          riskBlocked = true;
+        }
       }
     }
     const newEps = Math.max(0, updated - r.updatedEps);

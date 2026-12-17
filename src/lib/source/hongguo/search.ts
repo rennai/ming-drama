@@ -1,5 +1,6 @@
 import { CookieJar, JSDOM, VirtualConsole, requestInterceptor } from "jsdom";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
+import { upstreamFetch } from "@/lib/upstream-proxy";
 import type { SeriesSummary } from "../types";
 import { normalizeItem, type RawItem } from "./catalog";
 import { TtlCache, WEB_ORIGIN, WEB_UA, webGet } from "./web-base";
@@ -156,7 +157,7 @@ class BdmsSearchSession {
     const guardPage = await assertPublicHttpUrl(searchPageUrl);
     if (!guardPage.ok) throw new Error(`WEB_ADDRESS_REJECTED: ${guardPage.reason}`);
 
-    const pageRes = await fetch(searchPageUrl, {
+    const pageRes = await upstreamFetch(searchPageUrl, {
       signal: AbortSignal.timeout(INIT_TIMEOUT_MS),
       headers: {
         "user-agent": WEB_UA,
@@ -176,7 +177,7 @@ class BdmsSearchSession {
     const guardGlue = await assertPublicHttpUrl(glueUrl);
     if (!guardGlue.ok) throw new Error(`WEB_ADDRESS_REJECTED: ${guardGlue.reason}`);
 
-    const glueRes = await fetch(glueUrl, {
+    const glueRes = await upstreamFetch(glueUrl, {
       signal: AbortSignal.timeout(INIT_TIMEOUT_MS),
       headers: { "user-agent": WEB_UA, referer: searchPageUrl },
     });
@@ -225,7 +226,6 @@ class BdmsSearchSession {
     const w = dom.window;
     installCanvasStub(w);
 
-    const origFetch = globalThis.fetch;
     w.fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       const parsed = new URL(url, searchPageUrl);
@@ -247,7 +247,7 @@ class BdmsSearchSession {
         if (cookieStr) headers.set("cookie", cookieStr);
         if (!headers.has("referer")) headers.set("referer", searchPageUrl);
       }
-      const r = await origFetch(parsed.toString(), {
+      const r = await upstreamFetch(parsed.toString(), {
         method,
         body,
         headers,

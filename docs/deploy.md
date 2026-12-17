@@ -15,8 +15,8 @@
 
 - **服务器零视频流量**：视频流由浏览器直接从上游 CDN 拉取（加密流亦在浏览器端本地解密），服务器仅处理登录鉴权、元数据抓取与 SQLite 读写。
 - **配置要求**：`1 核 1G` 即可运行，推荐 **`2 核 2G`**；带宽 `3Mbps` 即可支撑数十人日常浏览。
-- **架构与系统**：预构建镜像 `ghcr.io/rennai/ming-drama` 为 **`linux/amd64`**（ARM64 服务器可使用[方式三：源码构建](#方式三从源码构建或无-docker-运行)）。
-- **网络要求**：服务器需具备访问上游短剧网站（HTTPS）的出站能力。
+- **架构与系统**：预构建镜像 `ghcr.io/rennai/ming-drama` 为 **`linux/amd64` 与 `linux/arm64` 双架构**（多架构 manifest list，`docker pull` 按主机架构自动匹配，x86 与 ARM64 服务器均可直接使用[方式一](#方式一docker-compose--ghcr-预构建镜像推荐)）。
+- **网络要求**：服务器需具备访问上游短剧网站（HTTPS）的出站能力；若服务器出口无法直连上游或触发风控（如 `__ac_nonce` 挑战），可通过可选环境变量 `MINGDRAMA_UPSTREAM_PROXY` 指定 HTTP/HTTPS/SOCKS5 出站代理（仅作用于取源，视频 CDN 仍由浏览器直连）。
 
 ---
 
@@ -32,6 +32,7 @@
 | `MINGDRAMA_BASE_URL` | **是** | `http://localhost:3000` | 站点对外完整地址，生产填 `https://drama.example.com`（不带末尾斜杠） |
 | `MINGDRAMA_SQLITE_WAL` | 否 | 空 | 设为 `1` 开启 SQLite WAL 模式，多人并发写入更顺滑（备份注意事项见第 6 节） |
 | `MINGDRAMA_SDK_SIGNER` | 否 | 空 | 可选外部扩展服务入口路径（见第 7 节）；公开镜像默认不含外部服务，留空或设为 `off` 即可 |
+| `MINGDRAMA_UPSTREAM_PROXY` | 否 | 空 | 可选上游取源代理，仅作用于红果官网与外部签名服务出站（视频 CDN 仍由浏览器直连）；支持 `http://`、`https://`、`socks5://`、`socks5h://`（可带用户名密码） |
 | `NODE_OPTIONS` | 否 | `--max-old-space-size=512` | 限制 Node 堆内存上限，保护 2G 内存小机 |
 | `TZ` | 否 | `UTC` | 建议设为 `Asia/Shanghai` |
 
@@ -58,6 +59,8 @@
    MINGDRAMA_ADMIN_PASSWORD=请替换为至少8位的强密码
    MINGDRAMA_BASE_URL=https://drama.example.com
    MINGDRAMA_SQLITE_WAL=1
+   # 可选：上游取源代理（出口受限或触发风控时配置）
+   # MINGDRAMA_UPSTREAM_PROXY=socks5h://127.0.0.1:1080
    EOF
    chmod 600 .env
    ```
@@ -92,6 +95,7 @@
          MINGDRAMA_ADMIN_PASSWORD: ${MINGDRAMA_ADMIN_PASSWORD:-}
          MINGDRAMA_BASE_URL: ${MINGDRAMA_BASE_URL}
          MINGDRAMA_SQLITE_WAL: ${MINGDRAMA_SQLITE_WAL:-1}
+         MINGDRAMA_UPSTREAM_PROXY: ${MINGDRAMA_UPSTREAM_PROXY:-}
          NODE_OPTIONS: --max-old-space-size=512
          TZ: Asia/Shanghai
        volumes:
@@ -106,14 +110,14 @@
    volumes:
      mingdrama-data:
    ```
-3. 在下方 **Environment variables → Advanced mode** 填入 `MINGDRAMA_BETTER_AUTH_SECRET`、`MINGDRAMA_ADMIN_USERNAME`、`MINGDRAMA_ADMIN_PASSWORD`、`MINGDRAMA_BASE_URL` 等变量。
+3. 在下方 **Environment variables → Advanced mode** 填入 `MINGDRAMA_BETTER_AUTH_SECRET`、`MINGDRAMA_ADMIN_USERNAME`、`MINGDRAMA_ADMIN_PASSWORD`、`MINGDRAMA_BASE_URL` 等变量（出口受限或触发上游风控时可另加 `MINGDRAMA_UPSTREAM_PROXY`）。
 4. 点击 **Deploy the stack**。
 
 ---
 
 ### 方式三：从源码构建或无 Docker 运行
 
-适合 ARM64 设备、需要二次开发或未安装 Docker 的环境。
+适合需要二次开发、自定义构建或未安装 Docker 的环境。
 
 - **Docker 本地构建**：
   ```bash
@@ -306,3 +310,4 @@ docker run --rm \
 | 登录提示请求过多 / 误触发锁定 | 若前置反代或 Cloudflare 代理，确认已正确传递 `X-Forwarded-For` / `CF-Connecting-IP`，避免全部访客被识别为同一 IP。 |
 | 局域网 HTTP 下加密流解密较慢 | 非 HTTPS 上下文无硬件 WebCrypto，自动退回纯 JS Worker；建议配 HTTPS（内网可用自签/内网域名证书）。 |
 | 容器健康检查失败或 OOM | 确认宿主机可用内存足够，并保留 `NODE_OPTIONS=--max-old-space-size=512`。 |
+| 上游元数据/搜索异常（页面出现 `__ac_nonce` 挑战、`WEB_RISK_CONTROL`，或搜索接口返回 HTTP 444） | 服务器出口被上游风控识别；为容器设置 `MINGDRAMA_UPSTREAM_PROXY`（支持 http/https/socks5/socks5h），确认容器内可连通代理地址，并检查代理出口地区。 |

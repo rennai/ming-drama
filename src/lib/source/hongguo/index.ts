@@ -173,14 +173,21 @@ class HongguoAdapter implements SourceAdapter {
   async publicData(id: string): Promise<PublicData> {
     return fetchPublicDetails(id);
   }
-  async playLink(id: string, ep: number, quality: string): Promise<PlayLinkResult> {
-    return (await this.resolveLink(id, ep, quality)).link;
+  async playLink(
+    id: string,
+    ep: number,
+    quality: string,
+    _userId?: string,
+    opts?: { refresh?: boolean },
+  ): Promise<PlayLinkResult> {
+    return (await this.resolveLink(id, ep, quality, false, Boolean(opts?.refresh))).link;
   }
 
   /**
    * 取链：可选外部签名服务（启用时）→ 官网直链 → 官网公开兜底（顺序见 decisions #47、#73）。
    * lineDown=true 表示全部线路都没拿到——线路级故障而不是某一集的问题，批量取链据此熔断。
    * skipSdk=true 时外部签名服务只读缓存、不发新请求（批量下载已经按批要过模型）。
+   * refresh=true 时清掉本集对应的签名库模型缓存后再重新取链。
    * 官网线路用页面给的编号（可能是混淆串），外部签名服务用纯数字编号。
    */
   private async resolveLink(
@@ -188,6 +195,7 @@ class HongguoAdapter implements SourceAdapter {
     ep: number,
     quality: string,
     skipSdk = false,
+    refresh = false,
   ): Promise<{ link: PlayLinkResult; lineDown: boolean }> {
     const fine = (link: PlayLinkResult) => ({ link, lineDown: false });
     const down = (link: PlayLinkResult) => ({ link, lineDown: true });
@@ -206,10 +214,14 @@ class HongguoAdapter implements SourceAdapter {
         unplayableReason: withheld ? webOnlyReason(ids.web.length, ids.appFailure ?? "未安装") : "未找到该集（可能未更新或已下架）",
       });
     }
-    // 线路 0：可选外部签名服务（多档画质；独立进程，未配置时停用）
+    // 线路 0：可选外部签名服务（多档画质；独立进程，未配置时停用；按滑动窗口批量预取最多 8 集）
     this.bytevc2Only = false;
     this.sdkFailure = null;
-    const sdk = appVid ? await this.sdkVariants(appVid, skipSdk) : null;
+    if (refresh && appVid) {
+      getSdkClient()?.invalidate?.(appVid);
+    }
+    const windowVids = appVid ? ids.app.slice(ep - 1, ep - 1 + SDK_BATCH) : [];
+    const sdk = appVid ? await this.sdkVariants(appVid, skipSdk, windowVids) : null;
     if (sdk) {
       return fine({ url: sdk[0]!.url, quality: sdk[0]!.quality, codec: sdk[0]!.codec, variants: sdk });
     }
@@ -266,42 +278,63 @@ class HongguoAdapter implements SourceAdapter {
   /** 签名库线路给了模型，但只有 ByteVC2 档 */
   private bytevc2Only = false;
 
-  private episodeIdsCache = new TtlCache<EpisodeIds>(60_000, 64);
+  private episodeIdsCache = new TtlCache<EpisodeIds>(5 * 60_000, 64);
 
   /**
    * 一部剧的分集编号（行为规格 §5、§12.10）。
    * 页面给的编号全是纯数字时它就是完整表（旧形状），两条线路直接用；
-   * 出现混淆串说明页面只列了公开的前几集，完整的编号表向签名库线路要，要不到时记下原因。
+   * 出现混淆串或官网风控失效时，向签名库线路要完整编号表，瞬态失败不进缓存。
    */
   private episodeIdsOf(id: string): Promise<EpisodeIds> {
-    return this.episodeIdsCache.get(id, async () => {
-      const { vids: web } = await fetchWebEpisodeList(id);
-      if (web.every((vid) => APP_EPISODE_ID.test(vid))) return { web, app: web, appFailure: null };
-      const sdk = getSdkClient();
-      if (!sdk) return { web, app: [], appFailure: "未安装" };
-      try {
-        return { web, app: await sdk.episodeVids(id), appFailure: null };
-      } catch (error) {
-        return { web, app: [], appFailure: sdk.describe(error) };
-      }
-    });
+    return this.episodeIdsCache.get(
+      id,
+      async () => {
+        let web: string[] = [];
+        let webError: unknown = null;
+        try {
+          web = (await fetchWebEpisodeList(id)).vids;
+        } catch (error) {
+          webError = error;
+        }
+        if (web.length > 0 && web.every((vid) => APP_EPISODE_ID.test(vid))) {
+          return { web, app: web, appFailure: null };
+        }
+        const sdk = getSdkClient();
+        if (!sdk) {
+          if (webError) throw webError;
+          return { web, app: [], appFailure: "未安装" };
+        }
+        try {
+          return { web, app: await sdk.episodeVids(id), appFailure: null };
+        } catch (error) {
+          if (webError) throw webError;
+          return { web, app: [], appFailure: sdk.describe(error) };
+        }
+      },
+      { shouldCache: (v) => v.appFailure === null || v.appFailure === "未安装" },
+    );
   }
 
   /**
    * 官方签名库线路（规格 §12.10）：返回浏览器可用的档位（已过公网校验）。
+   * 优先读已缓存模型；未命中时按滑动窗口向签名服务批量要最多 8 集模型。
    * 线路停用、熔断中、没取到或没有可用档位时返回 null，由后续线路接手。
    */
-  private async sdkVariants(vid: string, cacheOnly: boolean): Promise<QualityVariant[] | null> {
+  private async sdkVariants(
+    vid: string,
+    cacheOnly: boolean,
+    windowVids: readonly string[] = [vid],
+  ): Promise<QualityVariant[] | null> {
     const sdk = getSdkClient();
     if (!sdk) {
       this.sdkFailure = null; // 线路未启用（不是沿用上一次的失败原因）
       return null;
     }
-    let hit: SdkVideo | undefined;
-    if (cacheOnly) hit = sdk.cached(vid);
-    else {
+    let hit: SdkVideo | undefined = sdk.cached(vid);
+    if (!hit && !cacheOnly) {
       try {
-        hit = (await sdk.resolveMany([vid])).videos.get(vid);
+        const batch = windowVids.length ? windowVids : [vid];
+        hit = (await sdk.resolveMany(batch)).videos.get(vid);
       } catch (e) {
         this.sdkFailure = sdk.describe(e);
         return null;

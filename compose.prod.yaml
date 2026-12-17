@@ -1,4 +1,4 @@
-# MingDrama 生产部署配置（直接拉取 GitHub Container Registry 预构建镜像，linux/amd64）
+# MingDrama 生产部署配置（直接拉取 GitHub Container Registry 预构建镜像，linux/amd64 与 linux/arm64 多架构）
 # 用法：
 #   1. 准备 .env（参考 .env.example，并设 MINGDRAMA_BASE_URL=https://你的域名）
 #   2. 拉取并启动：
@@ -23,6 +23,8 @@ services:
       MINGDRAMA_SQLITE_WAL: ${MINGDRAMA_SQLITE_WAL:-}
       # 可选：外部签名服务入口；留空=自动探测 /app/sdk-signer/dist/service.mjs，写成 off 即停用
       MINGDRAMA_SDK_SIGNER: ${MINGDRAMA_SDK_SIGNER:-}
+      # 可选：上游取源代理（仅作用于红果官网与外部签名服务出站；视频 CDN 仍由浏览器直连）
+      MINGDRAMA_UPSTREAM_PROXY: ${MINGDRAMA_UPSTREAM_PROXY:-}
     volumes:
       - mingdrama-data:/app/data
       # 可选：挂载独立维护的外部签名服务（只读）

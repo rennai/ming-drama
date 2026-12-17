@@ -23,6 +23,8 @@ services:
       NODE_OPTIONS: --max-old-space-size=512
       # 可选：外部签名服务入口；留空=自动探测 /app/sdk-signer/dist/service.mjs，写成 off 即停用
       MINGDRAMA_SDK_SIGNER: ${MINGDRAMA_SDK_SIGNER:-}
+      # 可选：上游取源代理（仅作用于红果官网与外部签名服务出站；视频 CDN 仍由浏览器直连）
+      MINGDRAMA_UPSTREAM_PROXY: ${MINGDRAMA_UPSTREAM_PROXY:-}
     volumes:
       - mingdrama-data:/app/data
       # 可选：如需挂载外部私有签名服务，取消下方注释并将宿主机目录替换为实际路径

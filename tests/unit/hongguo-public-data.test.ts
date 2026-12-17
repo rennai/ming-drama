@@ -81,4 +81,11 @@ describe("详情页公开数据", () => {
     webGet.mockImplementation(() => Promise.resolve("<html><body>风控空页</body></html>"));
     await expect(fetchPublicDetails("77000044")).rejects.toThrow("DETAIL_SCHEMA");
   });
+
+  it("页面包含 __ac_nonce / TTGCaptcha 风控特征时抛出 WEB_RISK_CONTROL", async () => {
+    webGet.mockImplementation(() =>
+      Promise.resolve("<html><script>var __ac_nonce='x';TTGCaptcha.init({});</script></html>"),
+    );
+    await expect(fetchPublicDetails("77000045")).rejects.toThrow("WEB_RISK_CONTROL");
+  });
 });

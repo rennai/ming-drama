@@ -63,6 +63,7 @@ node scripts/generate-icons.mjs  # 重新生成应用图标
 | `MINGDRAMA_DRIZZLE_DIR` | 迁移目录（可选，默认 ./drizzle；不在工作目录下时指定） |
 | `MINGDRAMA_SQLITE_WAL` | 设为 `1` 开启 SQLite WAL 模式（可选；备份注意事项见 [docs/deploy.md](docs/deploy.md)） |
 | `MINGDRAMA_SDK_SIGNER` | 可选外部扩展服务入口（不设时默认探测 `sdk-signer/dist/service.mjs`，`off` 停用；公开镜像不包含外部服务） |
+| `MINGDRAMA_UPSTREAM_PROXY` | 可选上游取源代理（仅作用于红果官网与外部签名服务出站，视频 CDN 仍由浏览器直连；支持 http/https/socks5/socks5h） |
 | `MINGDRAMA_FIXED_DATA` | 测试专用：固定数据模式（生产不要开启） |
 | `MINGDRAMA_TEST_ASSETS_DIR` | 测试专用：原型素材目录 |
 
@@ -72,7 +73,7 @@ node scripts/generate-icons.mjs  # 重新生成应用图标
 
 ### 方式 A：使用 GitHub Container Registry 预构建镜像（推荐）
 
-镜像由 GitHub Actions 自动构建发布至 `ghcr.io/rennai/ming-drama`（`linux/amd64`，纯 MIT 洁净镜像）：
+镜像由 GitHub Actions 自动构建发布至 `ghcr.io/rennai/ming-drama`（`linux/amd64` 与 `linux/arm64` 多架构 manifest list，纯 MIT 洁净镜像，Docker 按主机架构自动匹配）：
 
 ```bash
 export MINGDRAMA_BETTER_AUTH_SECRET=$(openssl rand -base64 32)

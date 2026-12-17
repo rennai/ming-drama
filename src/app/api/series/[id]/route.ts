@@ -8,7 +8,6 @@ export const GET = withAuth<{ id: string }>(async ({ req, params }) => {
   if (!adapter) return jsonError("NO_SOURCE", "没有可用来源", 503);
   try {
     const detail = await adapter.detail(params.id);
-    adapter.prefetchPlay?.(params.id);
     return NextResponse.json(detail);
   } catch (e) {
     return jsonError(

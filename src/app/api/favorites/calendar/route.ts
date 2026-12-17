@@ -48,12 +48,13 @@ export const GET = withAuth(async ({ req, session }) => {
   }
   const dayMap = new Map<string, string[]>();
   const pending: string[] = [];
-  // 两阶段：先受限并发补齐缺失日期（负缓存跳过已确认无日期的剧），再按月分组
+  // 两阶段：先受限并发（并发 2）补齐缺失日期（负缓存跳过已确认无日期的剧，遇风控即熔断本轮），再按月分组
   const missing = rows.filter((r) => !r.publicDate && !noPublicDateCache.peek(`${r.source}:${r.seriesId}`));
   let cursor = 0;
+  let riskBlocked = false;
   await Promise.all(
-    Array.from({ length: Math.min(4, missing.length) }, async () => {
-      while (cursor < missing.length) {
+    Array.from({ length: Math.min(2, missing.length) }, async () => {
+      while (!riskBlocked && cursor < missing.length) {
         const r = missing[cursor++]!;
         // 上新日期按各条收藏自己的来源取
         const adapter = getAdapter(r.source);
@@ -71,7 +72,10 @@ export const GET = withAuth(async ({ req, session }) => {
             // 上游明确返回「无公开日期」才写负缓存
             noPublicDateCache.set(`${r.source}:${r.seriesId}`, true);
           }
-        } catch {
+        } catch (e) {
+          if (e instanceof Error && /WEB_RISK_CONTROL|WEB_HTTP_429/.test(e.message)) {
+            riskBlocked = true;
+          }
           // 超时/网络抖动/5xx 属瞬时异常：不写负缓存，下次进页面重试
         }
       }

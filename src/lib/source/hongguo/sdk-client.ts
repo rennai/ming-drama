@@ -29,6 +29,8 @@ export interface SdkClient {
   resolveMany(videos: readonly string[], contentType?: string): Promise<SdkResolveResult>;
   /** 只读缓存，不发请求（批量下载已经按批要过模型之后用） */
   cached(video: string, contentType?: string): SdkVideo | undefined;
+  /** 手动重试取链时清掉当前分集模型缓存 */
+  invalidate?(video: string, contentType?: string): void;
   /**
    * 一部剧的完整分集表（按集数顺序的分集编号，下标 i 对应第 i+1 集）。
    * 官网页面只列公开的前几集，其余集的编号从这里来；服务进程失败或熔断中则抛错。
@@ -57,7 +59,7 @@ export class SdkClientError extends Error {
 
 /** 一批最多几个分集（与服务进程的批量上限一致，一批共用一次证明值） */
 export const SDK_BATCH = 8;
-const MODEL_TTL_MS = 120_000;
+const MODEL_TTL_MS = 15 * 60_000;
 const MODEL_CAPACITY = 128;
 /** 分集表比模型稳定得多，缓存久一些 */
 const EPISODE_LIST_TTL_MS = 10 * 60_000;
@@ -182,6 +184,10 @@ export class SignerClient implements SdkClient {
     return this.models.peek(`${contentType}:${video}`);
   }
 
+  invalidate(video: string, contentType = "1004"): void {
+    this.models.delete(`${contentType}:${video}`);
+  }
+
   /** 最近一次失败的说明（服务进程的阶段与错误，或它标准错误里最像原因的那一行） */
   describe(error: unknown): string {
     if (!(error instanceof SdkClientError)) return error instanceof Error ? error.message : String(error);
@@ -209,6 +215,8 @@ export class SignerClient implements SdkClient {
     const hit = this.episodeLists.peek(seriesId);
     if (hit) return Promise.resolve([...hit]);
     const work = this.chain.then(async () => {
+      const cached = this.episodeLists.peek(seriesId);
+      if (cached) return [...cached];
       const reply = await this.exchange({ series: seriesId });
       const vids = reply.vids;
       if (!Array.isArray(vids) || !vids.length || vids.some((vid) => typeof vid !== "string" || !/^\d{7,24}$/.test(vid))) {
