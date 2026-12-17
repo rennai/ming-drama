@@ -93,7 +93,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+          # latest=auto：semver 标签自动加 latest，预发布（含 -）不加；替代 type=raw 避免与默认 latest 重复
+          flavor: latest=auto
 
       - name: Build image locally for vulnerability scan
         uses: docker/build-push-action@v7
@@ -179,7 +180,8 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
-            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+          # latest=auto：semver 标签自动加 latest，预发布（含 -）不加；替代 type=raw 避免与默认 latest 重复
+          flavor: latest=auto
 
       - name: Create multi-arch manifest list and push
         id: manifest
@@ -189,14 +191,16 @@ jobs:
           METADATA: ${{ steps.meta.outputs.json }}
         run: |
           IMAGE="${{ env.REGISTRY_IMAGE }}"
-          OUT="$(docker buildx imagetools create \
+          VERSION="${{ steps.meta.outputs.version }}"
+          docker buildx imagetools create \
+            --metadata-file /tmp/imagetools-create-metadata.json \
             $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$METADATA") \
-            $(printf "$IMAGE@sha256:%s " *))" || exit 1
-          echo "$OUT"
-          DIGEST="$(printf '%s' "$OUT" | grep -Eo 'sha256:[0-9a-f]{64}' | tail -n1)"
+            $(printf "$IMAGE@sha256:%s " *)
+          # 新版 buildx 不再向 stdout 输出 digest（docker/buildx#3708），改从 --metadata-file 读取（buildx#3638）
+          DIGEST="$(jq -r '."containerimage.descriptor".digest // empty' /tmp/imagetools-create-metadata.json 2>/dev/null || true)"
           if [ -z "$DIGEST" ]; then
-            echo "无法从 imagetools create 输出解析 manifest digest" >&2
-            exit 1
+            # 回退：旧版 buildx 无 --metadata-file，inspect --raw 字节哈希即 manifest list digest
+            DIGEST="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --raw | sha256sum | awk '{print "sha256:"$1}')"
           fi
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
