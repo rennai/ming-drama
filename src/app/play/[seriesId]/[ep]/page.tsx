@@ -60,6 +60,7 @@ function requestPlayLink(
   quality: string,
   source?: string,
   bypassCache = false,
+  nativeHevc?: boolean,
 ): Promise<PlayLinkResponse> {
   if (!bypassCache) {
     const existing = linkInFlight.get(cacheKey);
@@ -70,6 +71,7 @@ function requestPlayLink(
       ep,
       quality,
       ...(bypassCache ? { refresh: true } : {}),
+      ...(nativeHevc === undefined ? {} : { nativeHevc }),
     })
     .finally(() => {
       if (linkInFlight.get(cacheKey) === promise) linkInFlight.delete(cacheKey);
@@ -614,7 +616,7 @@ export default function PlayPage() {
       }
       patchLink({ loading: true, failMsg: "" });
       try {
-        const r = await requestPlayLink(cacheKey, sid, cur, q, source, Boolean(opts?.bypassCache));
+        const r = await requestPlayLink(cacheKey, sid, cur, q, source, Boolean(opts?.bypassCache), nativeHevc);
         if (r.unplayable) {
           patchLink({
             link: null,
@@ -640,7 +642,7 @@ export default function PlayPage() {
         });
       }
     },
-    [epKey, sid, cur, source, patchLink, patchPlay],
+    [epKey, sid, cur, source, nativeHevc, patchLink, patchPlay],
   );
 
   // 切集/切清晰度后触发取链；冷进入不等 detail（与详情请求并行发出，0003 §2.1），
@@ -675,7 +677,7 @@ export default function PlayPage() {
         cancelled = true;
       };
     }
-    requestPlayLink(cacheKey, sid, cur, quality, source)
+    requestPlayLink(cacheKey, sid, cur, quality, source, false, nativeHevc)
       .then(applyResult)
       .catch((e) => {
         if (cancelled) return;
@@ -689,7 +691,7 @@ export default function PlayPage() {
     return () => {
       cancelled = true;
     };
-  }, [isLockedEp, epKey, sid, cur, source, quality, patchLink, patchPlay]);
+  }, [isLockedEp, epKey, sid, cur, source, quality, nativeHevc, patchLink, patchPlay]);
 
   const prevPlayable = useCallback(
     (from: number): number | null => {
@@ -725,7 +727,7 @@ export default function PlayPage() {
       if (!targetEp || !detail) return;
       const cacheKey = `${seriesKey}:${targetEp}:${quality}`;
       if (readPreload(cacheKey) || linkInFlight.has(cacheKey)) return;
-      requestPlayLink(cacheKey, sid, targetEp, quality, source)
+      requestPlayLink(cacheKey, sid, targetEp, quality, source, false, nativeHevc)
         .then((r) => {
           if (!r.unplayable && r.url) {
             writePreload(cacheKey, r);
@@ -735,7 +737,7 @@ export default function PlayPage() {
         })
         .catch(() => {});
     },
-    [detail, seriesKey, sid, source, quality],
+    [detail, seriesKey, sid, source, quality, nativeHevc],
   );
 
   // 预热下一集（当前集起播就绪后再预取，避免与当前集取链并发或在失败时雪上加霜）

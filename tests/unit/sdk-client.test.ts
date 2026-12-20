@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   pickSignerEntry,
   resetSdkClientForTests,
+  resolveServiceIdleMs,
   SdkClientError,
   SignerClient,
   type ChildLike,
@@ -307,5 +308,81 @@ describe("失败处理", () => {
     spawned[0]!.write(line.slice(0, 20)); // 半行：先不给换行
     spawned[0]!.write(`${line.slice(20)}\n{"ok":true}\n`);
     expect((await work).videos.has("6")).toBe(true);
+  });
+});
+
+describe("闲置时长配置与健康状态", () => {
+  it("resolveServiceIdleMs 解析默认值、合法值、上下限夹紧与非法值回退", () => {
+    const prev = process.env.MINGDRAMA_SDK_IDLE_MS;
+    try {
+      delete process.env.MINGDRAMA_SDK_IDLE_MS;
+      expect(resolveServiceIdleMs()).toBe(300_000);
+      process.env.MINGDRAMA_SDK_IDLE_MS = "1200000";
+      expect(resolveServiceIdleMs()).toBe(1_200_000);
+      process.env.MINGDRAMA_SDK_IDLE_MS = "1000";
+      expect(resolveServiceIdleMs()).toBe(60_000);
+      process.env.MINGDRAMA_SDK_IDLE_MS = "99999999";
+      expect(resolveServiceIdleMs()).toBe(3_600_000);
+      process.env.MINGDRAMA_SDK_IDLE_MS = "not-a-number";
+      expect(resolveServiceIdleMs()).toBe(300_000);
+    } finally {
+      if (prev === undefined) delete process.env.MINGDRAMA_SDK_IDLE_MS;
+      else process.env.MINGDRAMA_SDK_IDLE_MS = prev;
+    }
+  });
+
+  it("自定义 idleMs 会传入 spawnChild，且 status / isDegraded 随成功、失败与熔断切换", async () => {
+    const seenIdle: number[] = [];
+    const customClient = new SignerClient(
+      "/entry.mjs",
+      "/cache",
+      (_entry, _cache, idleMs) => {
+        seenIdle.push(idleMs);
+        const fake = fakeChild();
+        spawned.push(fake);
+        return fake.child;
+      },
+      900_000,
+    );
+
+    expect(customClient.isDegraded()).toBe(false);
+    expect(customClient.status()).toMatchObject({ state: "idle", running: false, idleMs: 900_000 });
+
+    const okWork = customClient.resolveMany(["1"]);
+    await vi.waitFor(() => expect(spawned[0]?.received).toHaveLength(1));
+    expect(seenIdle).toEqual([900_000]);
+    spawned[0]!.reply(batchReply(1, ["1"]));
+    await okWork;
+    expect(customClient.status()).toMatchObject({ state: "ready", running: true, lastError: null });
+
+    const fail1 = customClient.resolveMany(["2"]);
+    const rej1 = expect(fail1).rejects.toThrow(SdkClientError);
+    await vi.waitFor(() => expect(spawned[0]?.received).toHaveLength(2));
+    spawned[0]!.reply({ id: 2, ok: false, stage: "playback-send", error: "empty" });
+    await rej1;
+    expect(customClient.isDegraded()).toBe(true);
+    expect(customClient.status()).toMatchObject({
+      state: "degraded",
+      failStreak: 1,
+      lastError: expect.stringContaining("empty"),
+    });
+
+    for (let i = 3; i <= 4; i++) {
+      const work = customClient.resolveMany([String(i)]);
+      const rej = expect(work).rejects.toThrow(SdkClientError);
+      await vi.waitFor(() => expect(spawned[0]?.received).toHaveLength(i));
+      spawned[0]!.reply({ id: i, ok: false, stage: "playback-send", error: "empty" });
+      await rej;
+    }
+    expect(customClient.status().state).toBe("cooldown");
+    expect(customClient.status().cooldownRemainingMs).toBeGreaterThan(0);
+
+    await vi.advanceTimersByTimeAsync(60_001);
+    const recover = customClient.resolveMany(["5"]);
+    await vi.waitFor(() => expect(spawned[0]?.received).toHaveLength(5));
+    spawned[0]!.reply(batchReply(5, ["5"]));
+    await recover;
+    expect(customClient.isDegraded()).toBe(false);
+    expect(customClient.status()).toMatchObject({ state: "ready", failStreak: 0, lastError: null });
   });
 });

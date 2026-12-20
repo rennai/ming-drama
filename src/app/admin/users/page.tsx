@@ -39,6 +39,19 @@ interface CustomSourceItem {
   enabled: boolean;
 }
 
+interface SdkSignerStatus {
+  configured: boolean;
+  enabled: boolean;
+  running: boolean;
+  state: "disabled" | "idle" | "ready" | "degraded" | "cooldown";
+  cooldownRemainingMs: number;
+  failStreak: number;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  idleMs: number;
+  cacheDirReady: boolean;
+}
+
 interface Cfg {
   builtinSources: { xifan: boolean; hema: boolean; overseas: boolean };
   customSources: CustomSourceItem[];
@@ -46,6 +59,7 @@ interface Cfg {
   inviteCodeRequired: boolean;
   hotwords: string[];
   defaultQuality: string;
+  sdkSigner?: SdkSignerStatus;
 }
 
 interface InviteItem {
@@ -433,6 +447,61 @@ export default function AdminPage() {
                 ))}
             </div>
           </div>
+
+          {process.env.NEXT_PUBLIC_FIXED_DATA !== "1" && cfg?.sdkSigner && (() => {
+            const s = cfg.sdkSigner;
+            const stateLabel =
+              s.state === "ready"
+                ? "运行中"
+                : s.state === "idle"
+                  ? "待命"
+                  : s.state === "degraded"
+                    ? "降级中"
+                    : s.state === "cooldown"
+                      ? `冷却中（剩余 ${Math.ceil(s.cooldownRemainingMs / 1000)} 秒）`
+                      : "未启用";
+            const stateColor =
+              s.state === "ready"
+                ? "var(--status-ok)"
+                : s.state === "degraded"
+                  ? "var(--status-hot-text)"
+                  : s.state === "cooldown"
+                    ? "var(--status-danger)"
+                    : "var(--text-muted)";
+            return (
+              <div className="setrow" id="row-sdk-signer">
+                <span className="sk">外部签名服务</span>
+                <div className="sv" style={{ flexWrap: "wrap", gap: 8 }}>
+                  <span className="bdg free" style={{ position: "static", color: stateColor }}>
+                    {stateLabel}
+                  </span>
+                  <span className="dimnote">
+                    {s.enabled
+                      ? `闲置 ${Math.round(s.idleMs / 60_000)} 分钟退出 · ${s.cacheDirReady ? "缓存就绪" : "首次待初始化"}`
+                      : s.configured
+                        ? "已配置入口但文件不可用"
+                        : "未挂载（仅走官网公开线路）"}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={busyKey === "signer:refresh"}
+                    onClick={() => {
+                      setBusyKey("signer:refresh");
+                      loadCfg().finally(() => setBusyKey(null));
+                    }}
+                  >
+                    {busyKey === "signer:refresh" ? "刷新中…" : "刷新状态"}
+                  </button>
+                  {s.lastError && (
+                    <span className="dimnote" style={{ flexBasis: "100%", color: "var(--status-danger)" }}>
+                      最近错误：{s.lastError.slice(0, 120)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="setrow">
             <span className="sk">开放注册</span>

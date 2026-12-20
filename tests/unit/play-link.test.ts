@@ -50,6 +50,18 @@ describe("取链接口选档", () => {
     });
   });
 
+  it("软解设备（nativeHevc=false）：auto 优先选 720P 加密档", () => {
+    const shaped = shapePlayLink(encrypted, "auto", { nativeHevc: false });
+    expect(shaped.ok && shaped.body).toMatchObject({
+      url: `${CDN}?720P`,
+      quality: "720P",
+      codec: "hevc",
+      encrypted: true,
+      key: KEY,
+      degraded: false,
+    });
+  });
+
   it("固定清晰度：选对应的那一档；缺档时退到别的档并标记 degraded", () => {
     const exact = shapePlayLink(encrypted, "720P");
     expect(exact.ok && exact.body).toMatchObject({ url: `${CDN}?720P`, encrypted: true, key: KEY, degraded: false });

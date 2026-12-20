@@ -10,6 +10,7 @@ const bodySchema = z.object({
   ep: z.coerce.number().int().min(1),
   quality: z.string().default("auto"),
   refresh: z.boolean().optional().default(false),
+  nativeHevc: z.boolean().optional(),
 });
 
 /**
@@ -30,7 +31,7 @@ export const POST = withAuth<{ id: string }>(async ({ req, params, session }) =>
     return bodySchema.safeParse(raw);
   })();
   if (!parsed || !parsed.success) return jsonError("INVALID_PARAMS", "参数不合法", 400);
-  const { ep, quality, refresh } = parsed.data;
+  const { ep, quality, refresh, nativeHevc } = parsed.data;
 
   const adapter = getAdapterFromQuery(req.nextUrl.searchParams);
   if (!adapter) return jsonError("NO_SOURCE", "没有可用来源", 503);
@@ -45,7 +46,7 @@ export const POST = withAuth<{ id: string }>(async ({ req, params, session }) =>
       502,
     );
   }
-  const shaped = shapePlayLink(link, quality);
+  const shaped = shapePlayLink(link, quality, { nativeHevc });
   if (!shaped.ok) {
     return NextResponse.json({ unplayable: true, reason: shaped.reason });
   }

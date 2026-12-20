@@ -1,4 +1,4 @@
-import { selectVariant } from "@/lib/quality";
+import { selectVariant, type SelectVariantOptions } from "@/lib/quality";
 import { isPlayableVariant, type PlayLinkResult, type QualityVariant } from "@/lib/source/types";
 
 /**
@@ -49,12 +49,12 @@ function pseudoVariant(link: PlayLinkResult): QualityVariant {
  * 选档。一个能用的档位都没有时返回 ok=false（例如只剩没密钥的加密流）。
  * 选中加密档却没有密钥，同样按播不了处理——不让浏览器拿到一把解不开的锁。
  */
-export function shapePlayLink(link: PlayLinkResult, quality: string): ShapedPlayLink {
+export function shapePlayLink(link: PlayLinkResult, quality: string, opts?: SelectVariantOptions): ShapedPlayLink {
   if (!link.url) return { ok: false, reason: link.unplayableReason ?? "该集无法在浏览器播放" };
   const known = link.variants.filter((v) => v.url && isPlayableVariant(v));
   const variants = known.length ? known : link.variants.length ? [] : [pseudoVariant(link)];
   if (!variants.length) return { ok: false, reason: "该集只有浏览器播不了的档位（加密流缺少密钥，或只有 ByteVC2 编码）" };
-  const selection = selectVariant(variants, quality);
+  const selection = selectVariant(variants, quality, opts);
   const picked = selection.variant ?? variants[0]!;
   if (picked.encrypted && !picked.key) return { ok: false, reason: "该集是加密流，但取链没有带回密钥，无法在本机解密" };
   return {

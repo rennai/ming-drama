@@ -32,6 +32,7 @@
 | `MINGDRAMA_BASE_URL` | **是** | `http://localhost:3000` | 站点对外完整地址，生产填 `https://drama.example.com`（不带末尾斜杠） |
 | `MINGDRAMA_SQLITE_WAL` | 否 | 空 | 设为 `1` 开启 SQLite WAL 模式，多人并发写入更顺滑（备份注意事项见第 6 节） |
 | `MINGDRAMA_SDK_SIGNER` | 否 | 空 | 可选外部扩展服务入口路径（见第 7 节）；公开镜像默认不含外部服务，留空或设为 `off` 即可 |
+| `MINGDRAMA_SDK_IDLE_MS` | 否 | `300000` | 外部签名服务闲置退出毫秒数（范围 `60000`–`3600000`，即 1–60 分钟；2G+ 机器可调大至 20–30 分钟减少冷启动） |
 | `MINGDRAMA_UPSTREAM_PROXY` | 否 | 空 | 可选上游取源代理，仅作用于红果官网与外部签名服务出站（视频 CDN 仍由浏览器直连）；支持 `http://`、`https://`、`socks5://`、`socks5h://`（可带用户名密码） |
 | `NODE_OPTIONS` | 否 | `--max-old-space-size=512` | 限制 Node 堆内存上限，保护 2G 内存小机 |
 | `TZ` | 否 | `UTC` | 建议设为 `Asia/Shanghai` |
@@ -296,7 +297,7 @@ docker run --rm \
      - mingdrama-data:/app/data
      - /path/to/your-signer:/app/sdk-signer:ro
    ```
-2. 默认会自动探测 `/app/sdk-signer/dist/service.mjs`，也可通过 `MINGDRAMA_SDK_SIGNER` 指定入口路径；设为 `off` 强制停用。
+2. 默认会自动探测 `/app/sdk-signer/dist/service.mjs`，也可通过 `MINGDRAMA_SDK_SIGNER` 指定入口路径；设为 `off` 强制停用。如需减少闲置重启冷启动，可配置 `MINGDRAMA_SDK_IDLE_MS`（毫秒，范围 `60000`–`3600000`，默认 `300000` 即 5 分钟）。
 3. 切勿以非只读方式挂载外部代码目录，也不要修改主镜像非 root 运行权限。
 
 ---

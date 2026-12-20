@@ -3,13 +3,14 @@ import { z } from "zod";
 import { jsonError, withAuth } from "@/lib/api";
 import { setConfig, getConfigSnapshot } from "@/lib/config";
 import { invalidateAdapters } from "@/lib/source";
+import { getSdkSignerStatus } from "@/lib/source/hongguo/sdk-client";
 
 /**
  * 系统配置（design.md §5.11，仅超管）：内置来源开关、注册策略、热词、默认清晰度、
  * 兜底域名白名单。
  */
 export const GET = withAuth(
-  async () => NextResponse.json(getConfigSnapshot()),
+  async () => NextResponse.json({ ...getConfigSnapshot(), sdkSigner: getSdkSignerStatus() }),
   { admin: true },
 );
 
@@ -47,7 +48,7 @@ export const PUT = withAuth(
     if (updates.hotwords) setConfig("hotwords", updates.hotwords);
     if (updates.default_quality) setConfig("default_quality", updates.default_quality);
     if (updates.proxy_domains) setConfig("proxy_domains", updates.proxy_domains);
-    return NextResponse.json(getConfigSnapshot());
+    return NextResponse.json({ ...getConfigSnapshot(), sdkSigner: getSdkSignerStatus() });
   },
   { admin: true },
 );

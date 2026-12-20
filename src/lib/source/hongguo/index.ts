@@ -78,6 +78,12 @@ interface EpisodeIds {
 const webOnlyReason = (listed: number, why: string): string =>
   `官网只公开前 ${listed} 集，其余集要靠「官方签名库执行」线路（${why}）`;
 
+interface SdkVariantsOutcome {
+  variants: QualityVariant[] | null;
+  failure: string | null;
+  bytevc2Only: boolean;
+}
+
 /**
  * 红果来源适配器（真实实现）：
  *  - 目录/榜单/题材/翻页：官网分类页 + 榜单页（规格 §1）
@@ -196,10 +202,25 @@ class HongguoAdapter implements SourceAdapter {
     quality: string,
     skipSdk = false,
     refresh = false,
+    batchSdkFailure: string | null = null,
   ): Promise<{ link: PlayLinkResult; lineDown: boolean }> {
     const fine = (link: PlayLinkResult) => ({ link, lineDown: false });
     const down = (link: PlayLinkResult) => ({ link, lineDown: true });
-    const ids = await this.episodeIdsOf(id);
+    const sdk = getSdkClient();
+    const degraded = !refresh && !skipSdk && Boolean(sdk?.isDegraded?.());
+
+    // 签名服务最近刚失败或冷却中时，公开集先查官网分集列表，避免为公开集再去冷等/触发重握手
+    let ids: EpisodeIds | null = null;
+    if (degraded && !this.episodeIdsCache.peek(id)) {
+      const web = await fetchWebEpisodeList(id)
+        .then((r) => r.vids)
+        .catch(() => null);
+      if (web && web[ep - 1]) {
+        ids = { web, app: [], appFailure: null };
+      }
+    }
+    ids ??= await this.episodeIdsOf(id);
+
     const appVid = ids.app[ep - 1];
     const webVid = ids.web[ep - 1];
     if (!appVid && !webVid) {
@@ -215,15 +236,25 @@ class HongguoAdapter implements SourceAdapter {
       });
     }
     // 线路 0：可选外部签名服务（多档画质；独立进程，未配置时停用；按滑动窗口批量预取最多 8 集）
-    this.bytevc2Only = false;
-    this.sdkFailure = null;
     if (refresh && appVid) {
-      getSdkClient()?.invalidate?.(appVid);
+      sdk?.invalidate?.(appVid);
     }
-    const windowVids = appVid ? ids.app.slice(ep - 1, ep - 1 + SDK_BATCH) : [];
-    const sdk = appVid ? await this.sdkVariants(appVid, skipSdk, windowVids) : null;
-    if (sdk) {
-      return fine({ url: sdk[0]!.url, quality: sdk[0]!.quality, codec: sdk[0]!.codec, variants: sdk });
+    let sdkOutcome: SdkVariantsOutcome = { variants: null, failure: null, bytevc2Only: false };
+    if (appVid) {
+      if (degraded && webVid && !sdk?.cached(appVid)) {
+        sdkOutcome = { variants: null, failure: "冷却降级（优先走官网公开流）", bytevc2Only: false };
+      } else {
+        const windowVids = ids.app.slice(ep - 1, ep - 1 + SDK_BATCH);
+        sdkOutcome = await this.sdkVariants(appVid, skipSdk, windowVids);
+      }
+    }
+    if (sdkOutcome.variants) {
+      return fine({
+        url: sdkOutcome.variants[0]!.url,
+        quality: sdkOutcome.variants[0]!.quality,
+        codec: sdkOutcome.variants[0]!.codec,
+        variants: sdkOutcome.variants,
+      });
     }
     // 线路 1：官网直链（单档公开流）。页面标了「受保护播放」时这条地址只是 10 秒试看（2026-11-27 实测），不作整集使用
     const web = webVid ? await fetchWebPlayUrl(id, webVid).catch(() => null) : null;
@@ -258,25 +289,21 @@ class HongguoAdapter implements SourceAdapter {
         });
       }
     }
+    const sdkFailure = skipSdk && batchSdkFailure ? batchSdkFailure : sdkOutcome.failure;
     // 全部线路都没拿到
     return down({
       url: "",
       quality,
-      codec: this.bytevc2Only ? "bytevc2" : "",
+      codec: sdkOutcome.bytevc2Only ? "bytevc2" : "",
       variants: [],
       unplayable: true,
-      unplayableReason: this.bytevc2Only
+      unplayableReason: sdkOutcome.bytevc2Only
         ? BYTEVC2_ONLY_REASON
         : `各取源线路都未取得本集片源（签名库:${
-            appVid ? (this.sdkFailure ?? "未启用") : "没有分集编号"
+            appVid ? (sdkFailure ?? "未启用") : "没有分集编号"
           } 官网:${webNote} 兜底:${fb?.reason ?? "-"}）。本集暂时无法播放，可在官方 App 观看。`,
     });
   }
-
-  /** 签名库线路最近一次失败的原因（最终失败提示里带出） */
-  private sdkFailure: string | null = null;
-  /** 签名库线路给了模型，但只有 ByteVC2 档 */
-  private bytevc2Only = false;
 
   private episodeIdsCache = new TtlCache<EpisodeIds>(5 * 60_000, 64);
 
@@ -324,11 +351,10 @@ class HongguoAdapter implements SourceAdapter {
     vid: string,
     cacheOnly: boolean,
     windowVids: readonly string[] = [vid],
-  ): Promise<QualityVariant[] | null> {
+  ): Promise<SdkVariantsOutcome> {
     const sdk = getSdkClient();
     if (!sdk) {
-      this.sdkFailure = null; // 线路未启用（不是沿用上一次的失败原因）
-      return null;
+      return { variants: null, failure: null, bytevc2Only: false };
     }
     let hit: SdkVideo | undefined = sdk.cached(vid);
     if (!hit && !cacheOnly) {
@@ -336,25 +362,23 @@ class HongguoAdapter implements SourceAdapter {
         const batch = windowVids.length ? windowVids : [vid];
         hit = (await sdk.resolveMany(batch)).videos.get(vid);
       } catch (e) {
-        this.sdkFailure = sdk.describe(e);
-        return null;
+        return { variants: null, failure: sdk.describe(e), bytevc2Only: false };
       }
     }
     if (!hit) {
-      this.sdkFailure = cacheOnly ? "本批未取到模型" : "未返回该集的播放模型";
-      return null;
+      return { variants: null, failure: cacheOnly ? "本批未取到模型" : "未返回该集的播放模型", bytevc2Only: false };
     }
+    const parsed = parseSdkModel(hit.model, hit.contentKeys);
     const playable: QualityVariant[] = [];
-    for (const variant of parseSdkModel(hit.model, hit.contentKeys)) {
+    for (const variant of parsed) {
       if (!isPlayableVariant(variant)) continue;
       if (!(await assertPublicHttpUrl(variant.url)).ok) continue;
       playable.push(variant);
     }
-    if (playable.length) return playable;
-    this.sdkFailure = "没有浏览器可用的档位";
+    if (playable.length) return { variants: playable, failure: null, bytevc2Only: false };
     // 只有 ByteVC2 档时记下来：后面的线路也拿不到的话，用它作为失败原因
-    this.bytevc2Only = parseSdkModel(hit.model, hit.contentKeys).some((variant) => variant.codec === "bytevc2");
-    return null;
+    const bytevc2Only = parsed.some((variant) => variant.codec === "bytevc2");
+    return { variants: null, failure: "没有浏览器可用的档位", bytevc2Only };
   }
 
   async downloadLinks(id: string, eps: number[], quality: string, fileNames: string[]): Promise<DownloadItem[]> {
@@ -362,6 +386,7 @@ class HongguoAdapter implements SourceAdapter {
     // 先按批向签名库线路要模型（一批 8 个共用一次证明值，结果进客户端缓存）；
     // 之后逐集取链时命中的直接用，没命中的只走官网线路，不再逐集打扰签名服务。
     const batched = new Set<number>();
+    let batchSdkFailure: string | null = null;
     const sdk = getSdkClient();
     if (sdk) {
       const ids = await this.episodeIdsOf(id).catch(() => null);
@@ -376,7 +401,7 @@ class HongguoAdapter implements SourceAdapter {
         try {
           await sdk.resolveMany(batch.map(([, vid]) => vid));
         } catch (e) {
-          this.sdkFailure = sdk.describe(e);
+          batchSdkFailure = sdk.describe(e);
           break; // 线路整体不可用：剩下的集直接走官网线路
         }
       }
@@ -397,7 +422,7 @@ class HongguoAdapter implements SourceAdapter {
         });
         continue;
       }
-      const { link, lineDown } = await this.resolveLink(id, ep, quality, batched.has(ep));
+      const { link, lineDown } = await this.resolveLink(id, ep, quality, batched.has(ep), false, batchSdkFailure);
       downStreak = lineDown ? downStreak + 1 : 0;
       // 加密档把密钥一起交给浏览器，由浏览器解密后再保存（行为规格 §13.5）
       const chosen = link.unplayable ? undefined : link.variants.find((v) => v.url === link.url);

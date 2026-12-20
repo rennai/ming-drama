@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { getDataDir, isFixedData } from "@/lib/env";
 import { TtlCache } from "../ttl-cache";
@@ -31,13 +31,29 @@ export interface SdkClient {
   cached(video: string, contentType?: string): SdkVideo | undefined;
   /** 手动重试取链时清掉当前分集模型缓存 */
   invalidate?(video: string, contentType?: string): void;
-  /**
-   * 一部剧的完整分集表（按集数顺序的分集编号，下标 i 对应第 i+1 集）。
+  /** 完整分集表（按集数顺序的分集编号，下标 i 对应第 i+1 集）。
    * 官网页面只列公开的前几集，其余集的编号从这里来；服务进程失败或熔断中则抛错。
    */
   episodeVids(seriesId: string): Promise<string[]>;
+  /** 最近一次失败后是否处于降级/冷却窗口（用于公开集快速回退官网） */
+  isDegraded?(): boolean;
+  /** 只读状态快照（管理后台诊断用） */
+  status?(): SdkSignerStatus;
   /** 把一次失败说清楚：错误码、服务进程报的阶段与原因、它标准错误的末尾 */
   describe(error: unknown): string;
+}
+
+export interface SdkSignerStatus {
+  configured: boolean;
+  enabled: boolean;
+  running: boolean;
+  state: "disabled" | "idle" | "ready" | "degraded" | "cooldown";
+  cooldownRemainingMs: number;
+  failStreak: number;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  idleMs: number;
+  cacheDirReady: boolean;
 }
 
 export type SdkErrorCode =
@@ -71,8 +87,19 @@ const BREAK_AFTER = 3;
 const COOLDOWN_MS = 60_000;
 const STDERR_TAIL = 4096;
 const SERVICE_IDLE_MS = 5 * 60_000;
+const MIN_SERVICE_IDLE_MS = 60_000;
+const MAX_SERVICE_IDLE_MS = 3_600_000;
 /** 发出终止信号后，服务进程这么多毫秒还没退就强杀（对齐上游 8.4 对它那层看护进程的加固） */
 const KILL_GRACE_MS = 2_000;
+
+/** 解析外部签名服务闲置退出时长（默认 5 分钟，夹在 1–60 分钟之间） */
+export function resolveServiceIdleMs(): number {
+  const raw = process.env.MINGDRAMA_SDK_IDLE_MS?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return SERVICE_IDLE_MS;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed)) return SERVICE_IDLE_MS;
+  return Math.min(MAX_SERVICE_IDLE_MS, Math.max(MIN_SERVICE_IDLE_MS, parsed));
+}
 
 /** 测试里可替换的最小子进程形态 */
 export interface ChildLike {
@@ -150,15 +177,55 @@ export class SignerClient implements SdkClient {
   private chain: Promise<unknown> = Promise.resolve();
   private failStreak = 0;
   private openUntil = 0;
+  private degradedUntil = 0;
+  private lastError: string | null = null;
+  private lastErrorAt: number | null = null;
   private readonly models = new TtlCache<SdkVideo>(MODEL_TTL_MS, MODEL_CAPACITY);
   private readonly episodeLists = new TtlCache<string[]>(EPISODE_LIST_TTL_MS, EPISODE_LIST_CAPACITY);
 
   constructor(
     private readonly entry: string,
     private readonly cacheDir: string,
-    private readonly spawnChild: (entry: string, cacheDir: string) => ChildLike = defaultSpawn,
+    private readonly spawnChild: (entry: string, cacheDir: string, idleMs: number) => ChildLike = defaultSpawn,
+    private readonly idleMs: number = resolveServiceIdleMs(),
   ) {
     process.once("exit", () => this.child?.kill());
+  }
+
+  isDegraded(): boolean {
+    const now = Date.now();
+    return now < this.openUntil || now < this.degradedUntil;
+  }
+
+  status(): SdkSignerStatus {
+    const now = Date.now();
+    const cooldownRemainingMs = Math.max(0, this.openUntil - now);
+    const state: SdkSignerStatus["state"] =
+      cooldownRemainingMs > 0
+        ? "cooldown"
+        : now < this.degradedUntil
+          ? "degraded"
+          : this.child !== null
+            ? "ready"
+            : "idle";
+    let cacheDirReady = false;
+    try {
+      cacheDirReady = existsSync(this.cacheDir) && readdirSync(this.cacheDir).some((f) => !f.startsWith("."));
+    } catch {
+      cacheDirReady = false;
+    }
+    return {
+      configured: true,
+      enabled: true,
+      running: this.child !== null,
+      state,
+      cooldownRemainingMs,
+      failStreak: this.failStreak,
+      lastError: this.lastError,
+      lastErrorAt: this.lastErrorAt,
+      idleMs: this.idleMs,
+      cacheDirReady,
+    };
   }
 
   /** 结束服务进程（下次请求会重新拉起） */
@@ -269,11 +336,18 @@ export class SignerClient implements SdkClient {
       const reply = await this.ask(child, id, request, generous ? FIRST_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS);
       if (reply.ok !== true) throw new SdkClientError("SDK_REJECTED", `${reply.stage ?? "?"}: ${reply.error ?? "未知错误"}`);
       this.failStreak = 0;
+      this.degradedUntil = 0;
+      this.lastError = null;
+      this.lastErrorAt = null;
       return reply;
     } catch (error) {
+      const now = Date.now();
+      this.lastError = this.describe(error);
+      this.lastErrorAt = now;
+      this.degradedUntil = Math.max(this.degradedUntil, now + COOLDOWN_MS);
       if (++this.failStreak >= BREAK_AFTER) {
         // 连续失败：多半是服务或上游整体不可用，冷却一分钟不再空等
-        this.openUntil = Date.now() + COOLDOWN_MS;
+        this.openUntil = now + COOLDOWN_MS;
         this.failStreak = 0;
       }
       throw error;
@@ -282,7 +356,7 @@ export class SignerClient implements SdkClient {
 
   private ensureChild(): ChildLike {
     if (this.child) return this.child;
-    const child = this.spawnChild(this.entry, this.cacheDir);
+    const child = this.spawnChild(this.entry, this.cacheDir, this.idleMs);
     this.child = child;
     this.childFresh = true;
     this.stderrTail = "";
@@ -352,8 +426,8 @@ export class SignerClient implements SdkClient {
   }
 }
 
-function defaultSpawn(entry: string, cacheDir: string): ChildLike {
-  const child = spawn(process.execPath, [entry, "--cache", cacheDir, "--idle-ms", String(SERVICE_IDLE_MS)], {
+function defaultSpawn(entry: string, cacheDir: string, idleMs: number): ChildLike {
+  const child = spawn(process.execPath, [entry, "--cache", cacheDir, "--idle-ms", String(idleMs)], {
     stdio: ["pipe", "pipe", "pipe"],
   });
   return {
@@ -376,6 +450,41 @@ export function getSdkClient(): SdkClient | null {
   const entry = isFixedData() ? null : findSignerEntry();
   g.__mingdramaSdkClient = entry ? new SignerClient(entry, signerCacheDir()) : null;
   return g.__mingdramaSdkClient;
+}
+
+/** 获取外部签名服务的只读运行状态（管理后台诊断用） */
+export function getSdkSignerStatus(): SdkSignerStatus {
+  const idleMs = resolveServiceIdleMs();
+  if (isFixedData()) {
+    return {
+      configured: false,
+      enabled: false,
+      running: false,
+      state: "disabled",
+      cooldownRemainingMs: 0,
+      failStreak: 0,
+      lastError: null,
+      lastErrorAt: null,
+      idleMs,
+      cacheDirReady: false,
+    };
+  }
+  const client = getSdkClient();
+  if (client?.status) return client.status();
+  const raw = process.env.MINGDRAMA_SDK_SIGNER?.trim();
+  const configured = Boolean(raw && raw !== "off");
+  return {
+    configured,
+    enabled: Boolean(client),
+    running: false,
+    state: "disabled",
+    cooldownRemainingMs: 0,
+    failStreak: 0,
+    lastError: null,
+    lastErrorAt: null,
+    idleMs,
+    cacheDirReady: false,
+  };
 }
 
 /** 仅供测试：清掉进程内的单例 */

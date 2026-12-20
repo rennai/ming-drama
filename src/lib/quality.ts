@@ -11,6 +11,12 @@ import { isPlayableVariant, type QualityVariant } from "./source/types";
 export type QualityMode = "auto" | "1080P" | "720P" | "h264";
 
 const ORDER: QualityVariant["quality"][] = ["1080P", "720P", "540P", "480P", "360P"];
+const SOFT_AUTO_ORDER: QualityVariant["quality"][] = ["720P", "540P", "1080P", "480P", "360P"];
+
+export interface SelectVariantOptions {
+  /** 浏览器是否支持原生 HEVC 硬解（false 时 auto 档优先 720P 以降低软解体积与 CPU 开销） */
+  nativeHevc?: boolean;
+}
 
 export interface SelectionResult {
   variant: QualityVariant | null;
@@ -21,6 +27,7 @@ export interface SelectionResult {
 export function selectVariant(
   variants: QualityVariant[],
   mode: string,
+  opts?: SelectVariantOptions,
 ): SelectionResult {
   const playable = variants.filter(isPlayableVariant);
   const h264 = playable.filter((v) => v.codec === "h264");
@@ -32,6 +39,17 @@ export function selectVariant(
       if (hit) return { variant: hit, degraded: false };
     }
     return { variant: h264[0] ?? null, degraded: h264.length > 0 };
+  }
+  if (mode === "auto" && opts?.nativeHevc === false) {
+    // 不支持原生 HEVC 时：若有高画质 H.264 优先原生硬解，否则软件解码默认优先 720P
+    for (const q of ["1080P", "720P"] as const) {
+      const hit = h264.find((v) => v.quality === q);
+      if (hit) return { variant: hit, degraded: false };
+    }
+    for (const q of SOFT_AUTO_ORDER) {
+      const hit = prefer.find((v) => v.quality === q);
+      if (hit) return { variant: hit, degraded: false };
+    }
   }
   if (ORDER.includes(mode as QualityVariant["quality"])) {
     const exact = prefer.find((v) => v.quality === mode);

@@ -52,7 +52,7 @@ const sdkVideo = (url = SDK_URL, video = VIDS[5]!): SdkVideo => ({
 });
 
 /** 可逐项配置的签名库线路替身 */
-function fakeSdk(options: { videos?: SdkVideo[]; vids?: string[]; error?: Error } = {}): SdkClient {
+function fakeSdk(options: { videos?: SdkVideo[]; vids?: string[]; error?: Error; degraded?: boolean } = {}): SdkClient {
   const cache = new Map<string, SdkVideo>();
   return {
     resolveMany: vi.fn(async (videos: readonly string[]) => {
@@ -72,6 +72,7 @@ function fakeSdk(options: { videos?: SdkVideo[]; vids?: string[]; error?: Error 
       if (options.error) throw options.error;
       return options.vids ?? [];
     }),
+    isDegraded: vi.fn(() => Boolean(options.degraded)),
     describe: vi.fn(() => "SDK_REJECTED: playback-send: SessionError: playback-unavailable"),
   };
 }
@@ -572,5 +573,69 @@ describe("滑动窗口预取、官网风控降级与瞬态失败不缓存", () =
 
     await adapter.playLink("77000094", 3, "auto", "u1");
     expect(sdk!.resolveMany).toHaveBeenCalledTimes(2);
+  });
+
+  it("并发取链互不串扰：一条 ByteVC2 与一条签名拒绝同时进行时各自保留真实原因", async () => {
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    const base = fakeSdk();
+    sdk = {
+      ...base,
+      resolveMany: vi.fn(async (videos: readonly string[]) => {
+        if (videos.includes("606")) {
+          await gateA;
+          const onlyBytevc2: SdkVideo = {
+            video: "606",
+            model: {
+              video_list: [
+                {
+                  main_url: SDK_URL,
+                  video_meta: { definition: "1080p", codec_type: "bytevc2", vwidth: 1080, vheight: 1924 },
+                  encrypt_info: { encrypt: true },
+                },
+              ],
+            },
+            contentKeys: [""],
+          };
+          return { videos: new Map([["606", onlyBytevc2]]), userAgent: "ua" };
+        }
+        throw new Error("boom");
+      }),
+    };
+
+    const reqA = adapter.playLink("77000095", 6, "auto", "u1");
+    await vi.waitFor(() => expect(sdk!.resolveMany).toHaveBeenCalledTimes(1));
+    const reqB = adapter.playLink("77000096", 7, "auto", "u1");
+    const resB = await reqB;
+    releaseA();
+    const resA = await reqA;
+
+    expect(resA.unplayable).toBe(true);
+    expect(resA.codec).toBe("bytevc2");
+    expect(resA.unplayableReason).toContain("ByteVC2");
+    expect(resB.unplayable).toBe(true);
+    expect(resB.codec).toBe("");
+    expect(resB.unplayableReason).toContain("签名库:SDK_REJECTED");
+  });
+
+  it("签名服务降级时公开集直接走官网快速兜底，非公开集或 refresh 仍尝试签名服务", async () => {
+    pageShape = "token";
+    publicFallbackOk = true;
+    sdk = fakeSdk({ vids: APP_VIDS, videos: [sdkVideo(SDK_URL, "7001"), sdkVideo(SDK_URL, "7006")], degraded: true });
+
+    const pub = await adapter.playLink("77000097", 1, "auto", "u1");
+    expect(pub.url).toBe("https://v.qznovelvod.com/web/ep.mp4");
+    expect(sdk!.episodeVids).not.toHaveBeenCalled();
+    expect(sdk!.resolveMany).not.toHaveBeenCalled();
+
+    const nonPub = await adapter.playLink("77000098", 6, "auto", "u1");
+    expect(nonPub.url).toBe(SDK_URL);
+    expect(sdk!.episodeVids).toHaveBeenCalledWith("77000098");
+
+    const refreshed = await adapter.playLink("77000099", 1, "auto", "u1", { refresh: true });
+    expect(refreshed.url).toBe(SDK_URL);
+    expect(sdk!.resolveMany).toHaveBeenCalled();
   });
 });

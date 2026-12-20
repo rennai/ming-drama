@@ -60,4 +60,21 @@ describe("清晰度选择策略（design.md §5.6）", () => {
     expect(selectVariant([v("1080P", "bytevc2")], "auto").variant).toBeNull();
     expect(selectVariant([], "auto").variant).toBeNull();
   });
+
+  it("软解设备（nativeHevc=false）：纯 HEVC 时 auto 优先 720P，显式 1080P 仍选 1080P", () => {
+    const hevcOnly = [v("1080P", "hevc"), v("720P", "hevc"), v("540P", "hevc")];
+    expect(selectVariant(hevcOnly, "auto", { nativeHevc: false })).toEqual({
+      variant: hevcOnly[1],
+      degraded: false,
+    });
+    expect(selectVariant(hevcOnly, "1080P", { nativeHevc: false })).toEqual({
+      variant: hevcOnly[0],
+      degraded: false,
+    });
+    // 仅有 1080P 时退到 1080P
+    expect(selectVariant([v("1080P", "hevc")], "auto", { nativeHevc: false }).variant?.quality).toBe("1080P");
+    // 有高画质 H.264 时优先硬解 H.264
+    const mixed = [v("1080P", "h264"), v("720P", "hevc")];
+    expect(selectVariant(mixed, "auto", { nativeHevc: false }).variant?.codec).toBe("h264");
+  });
 });
