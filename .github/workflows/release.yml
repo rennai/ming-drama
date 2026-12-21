@@ -96,14 +96,15 @@ jobs:
           # latest=auto：semver 标签自动加 latest，预发布（含 -）不加；替代 type=raw 避免与默认 latest 重复
           flavor: latest=auto
 
-      - name: Build image OCI tarball for vulnerability scan
+      - name: Build image tarball (docker archive) for vulnerability scan
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ matrix.platform }}
           provenance: false
-          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          # 必须用 docker 归档（含 manifest.json）：Trivy --input 不认 buildx 的 OCI tar（aquasecurity/trivy#5775 尚未支持），v0.8.0/v0.9.0 首发即败于此
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-${{ env.PLATFORM_PAIR }}
           cache-to: type=gha,mode=max,scope=build-${{ env.PLATFORM_PAIR }}
@@ -136,8 +137,11 @@ jobs:
         shell: bash
         run: |
           SCAN_DIGEST="${{ steps.build.outputs.digest }}"
+          # docker/tar exporter 同样会在 metadata 里输出 containerimage.digest（docker/build-push-action#464）；
+          # docker 归档内无 index.json，拿不到可对比的 manifest digest，为空时直接报错而非误判不一致
           if [ -z "$SCAN_DIGEST" ]; then
-            SCAN_DIGEST="$(tar -xOf "${{ runner.temp }}/image.tar" index.json | jq -r '.manifests[0].digest')"
+            echo "构建步骤未输出 digest（docker exporter 应含 containerimage.digest），无法校验一致性"
+            exit 1
           fi
           PUSH_DIGEST="${{ steps.push.outputs.digest }}"
           if [ "$SCAN_DIGEST" != "$PUSH_DIGEST" ]; then
