@@ -29,7 +29,19 @@ import {
 } from "@/lib/media/swipe-physics";
 import { PlayProgress } from "./_components/play-progress";
 import { EpisodePanel } from "./_components/episode-panel";
+import { MoreSheet } from "./_components/more-sheet";
+import { CastSheet } from "./_components/cast-sheet";
 import { createPlayClock, fmtClock } from "./_components/use-play-clock";
+import {
+  copyTextToClipboard,
+  detectCastSupport,
+  resolveCastTarget,
+  subscribeCastState,
+  triggerNativeCast,
+  type CastConnectionState,
+  type CastSupport,
+} from "@/lib/media/cast";
+import type { TvCommandPayload, TvDeviceSummary, TvPlaybackStatus } from "@/lib/tv-cast";
 
 /**
  * 播放页（隐藏页，design.md §4.4 / §5.6）：
@@ -277,6 +289,18 @@ export default function PlayPage() {
   const [ui, setUi] = useState(true);
   const [uiPulse, setUiPulse] = useState(0);
   const [sheet, setSheet] = useState(false);
+  const [moreSheet, setMoreSheet] = useState(false);
+  const [castSheet, setCastSheet] = useState(false);
+  const [cleanScreen, setCleanScreen] = useState(false);
+  const [descExpanded, setDescExpanded] = useState<{ epKey: string; open: boolean } | null>(null);
+  const [castSupport, setCastSupport] = useState<CastSupport>({ airplay: false, remotePlayback: false });
+  const [castState, setCastState] = useState<CastConnectionState>("disconnected");
+  const [castNotice, setCastNotice] = useState("");
+  const [castPlaintextOverride, setCastPlaintextOverride] = useState<{ epKey: string; url: string } | null>(null);
+  const [tvDevices, setTvDevices] = useState<TvDeviceSummary[]>([]);
+  const [tvLoading, setTvLoading] = useState(false);
+  const [activeTvId, setActiveTvId] = useState<string | null>(null);
+  const [activeTvStatus, setActiveTvStatus] = useState<TvPlaybackStatus | null>(null);
   const [panelOpen, setPanelOpenState] = useState(() => lastPanelOpen);
   const setPanelOpen = useCallback((v: boolean | ((prev: boolean) => boolean)) => {
     setPanelOpenState((prev) => {
@@ -380,6 +404,7 @@ export default function PlayPage() {
   const [boundaryEdge, setBoundaryEdge] = useState<null | "first" | "last">(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const playpageRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const pvTopRef = useRef<HTMLDivElement | null>(null);
@@ -390,6 +415,7 @@ export default function PlayPage() {
   const epGridRef = useRef<HTMLDivElement | null>(null);
   const curEpBtnRef = useRef<HTMLButtonElement | null>(null);
   const reportedRef = useRef(-1);
+  const pendingSeekRef = useRef<{ epKey: string; pos: number } | null>(null);
   const hudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const desiredPlayRef = useRef<{ key: string; want: boolean; ts: number }>({ key: "", want: false, ts: 0 });
   const appliedVideoRef = useRef<{ epKey: string; src: string }>({ epKey: "", src: "" });
@@ -399,7 +425,6 @@ export default function PlayPage() {
   const pendingTouchUnlockRef = useRef(false);
   const audioStateRef = useRef({ muted, volume, speed });
   const suppressBigPlayUntilRef = useRef(0);
-  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const settleRef = useRef<{
     mode: "idle" | "snapping" | "committing";
@@ -476,7 +501,6 @@ export default function PlayPage() {
   useEffect(
     () => () => {
       if (hudTimerRef.current) clearTimeout(hudTimerRef.current);
-      if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
       if (holdTimerRef.current) clearTimeout(holdTimerRef.current);
       if (desktopClickTimerRef.current) clearTimeout(desktopClickTimerRef.current);
       if (settleRef.current.timer) clearTimeout(settleRef.current.timer);
@@ -507,19 +531,22 @@ export default function PlayPage() {
     setUiPulse((n) => n + 1);
   }, []);
 
-  const toggleLandscape = useCallback(() => {
-    const next = !landscape;
-    patchSeriesPlayPref(seriesKey, { landscape: next });
-    setLandscapeState({ key: seriesKey, value: next });
-    flashHud(next ? "已切换横屏" : "已恢复竖屏", 900);
-    wakeUi();
-  }, [landscape, seriesKey, flashHud, wakeUi]);
-
-  // 解密/取流：明文直接用直链，加密流在 started 后由浏览器本机解密
-  const play = usePlaySource(link, started);
   const [nativeHevc] = useState(() => typeof document === "undefined" || canPlayHevc(document.createElement("video")));
-  const useSoft = pickDecoder(link?.codec, nativeHevc) === "soft" || Boolean(play.src && softFallbackUrl === play.src);
-  const softFailed = soft === "failed";
+  const hasExplicitCastOverride = castPlaintextOverride?.epKey === epKey && Boolean(castPlaintextOverride.url);
+  // 解密/取流：明文直接用直链，加密流在 started 后由浏览器本机解密（已选明文投屏流时跳过解密与软解）
+  const play = usePlaySource(link, started && !hasExplicitCastOverride);
+  const rawUseSoft = pickDecoder(link?.codec, nativeHevc) === "soft" || Boolean(play.src && softFallbackUrl === play.src);
+  const castTarget = useMemo(
+    () => resolveCastTarget(link, rawUseSoft, typeof window !== "undefined" ? window.location.origin : undefined),
+    [link, rawUseSoft],
+  );
+  const autoCastFallbackUrl =
+    castState === "connected" && castTarget.kind === "plaintext-fallback" ? castTarget.url : "";
+  const castOverrideUrl =
+    (castPlaintextOverride?.epKey === epKey ? castPlaintextOverride.url : "") || autoCastFallbackUrl;
+  const useSoft = castOverrideUrl ? false : rawUseSoft;
+  const activePlaySrc = castOverrideUrl || play.src;
+  const softFailed = !castOverrideUrl && soft === "failed";
 
   const episodes = useMemo(() => detail?.episodes ?? [], [detail]);
   const total = detail?.summary.totalEps ?? 0;
@@ -766,12 +793,88 @@ export default function PlayPage() {
   // 离开播放页：清预解密槽（立即 revoke Blob URL + 中止进行中的预取），防泄漏与误 revoke
   useEffect(() => () => discardPredecrypted(), []);
 
-  // 全屏状态同步
+  // 全屏状态同步（含移动端清屏全屏退出同步）
   useEffect(() => {
-    const onFs = () => setIsFs(Boolean(document.fullscreenElement));
+    const onFs = () => {
+      const active = Boolean(document.fullscreenElement);
+      setIsFs(active);
+      if (!active) setCleanScreen(false);
+    };
     document.addEventListener("fullscreenchange", onFs);
     return () => document.removeEventListener("fullscreenchange", onFs);
   }, []);
+
+  // 投屏能力探测与无线投屏连接态订阅
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const t = setTimeout(() => {
+      setCastSupport(detectCastSupport(video));
+    }, 0);
+    const unsub = subscribeCastState(video, (st) => setCastState(st));
+    return () => {
+      clearTimeout(t);
+      unsub();
+    };
+  }, []);
+
+  // 云端电视遥控实时状态订阅（SSE + 3s 轮询兜底）
+  useEffect(() => {
+    if (!activeTvId) return;
+    let cancelled = false;
+    let es: EventSource | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+    const startPoll = () => {
+      if (pollTimer) return;
+      pollTimer = setInterval(() => {
+        if (cancelled) return;
+        api
+          .get<{ device: TvDeviceSummary }>(`/api/tv/devices/${encodeURIComponent(activeTvId)}`)
+          .then((res) => {
+            if (!cancelled) setActiveTvStatus(res.device.status);
+          })
+          .catch(() => {
+            if (cancelled) return;
+            setActiveTvId(null);
+            setActiveTvStatus(null);
+            toast("电视端已断开连接");
+          });
+      }, 3000);
+    };
+
+    const stopPoll = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    if (typeof EventSource !== "undefined") {
+      es = new EventSource(`/api/tv/devices/${encodeURIComponent(activeTvId)}/stream?role=remote`);
+      es.addEventListener("status", (ev) => {
+        if (cancelled) return;
+        stopPoll();
+        try {
+          const st = JSON.parse((ev as MessageEvent).data) as TvPlaybackStatus | null;
+          setActiveTvStatus(st);
+        } catch {
+          /* ignore */
+        }
+      });
+      es.onerror = () => {
+        if (!cancelled) startPoll();
+      };
+    } else {
+      startPoll();
+    }
+
+    return () => {
+      cancelled = true;
+      stopPoll();
+      es?.close();
+    };
+  }, [activeTvId, toast]);
 
   /** 立即上报当前集进度（切集前主动触发，避免最后几秒进度因切换漏报）；
    *  keepalive=true 用于 pagehide/切后台：页面关闭后请求仍会发出，不丢报 */
@@ -886,6 +989,9 @@ export default function PlayPage() {
       setPlayState({ ...emptyPlayState(targetEpKey), started: true, playing: true });
       setEpOverride({ routeKey, ep: n });
       setSheet(false);
+      setMoreSheet(false);
+      setCastSheet(false);
+      setCastNotice("");
       // 切集重置高频时钟：位置/缓冲/时长随新集重新就绪
       clock.set({ position: 0, buffered: 0, duration: 0, scrubSec: null });
       wakeUi();
@@ -944,13 +1050,18 @@ export default function PlayPage() {
       const dur = media.duration || 0;
       // 时长写入时钟 store（metadata 就绪时低频一次），位置读取走 store 快照
       clock.set({ duration: dur });
-      const curPos = clock.get().position;
+      const pending = pendingSeekRef.current?.epKey === epKey ? pendingSeekRef.current.pos : 0;
+      if (pending > 0) pendingSeekRef.current = null;
+      const curPos = pending > 0 ? pending : clock.get().position;
       const targetPos = curPos > 0 ? curPos : resume.pos > 5 && (!dur || resume.pos < dur - 3) ? resume.pos : 0;
-      if (targetPos > 0) media.currentTime = targetPos;
+      if (targetPos > 0) {
+        media.currentTime = targetPos;
+        clock.set({ position: targetPos });
+      }
       media.volume = muted ? 0 : volume;
       media.playbackRate = parseFloat(speed);
     },
-    [clock, resume.pos, muted, volume, speed],
+    [clock, epKey, resume.pos, muted, volume, speed],
   );
 
   // 自动连播（常驻开启）
@@ -993,7 +1104,7 @@ export default function PlayPage() {
     audioStateRef.current = { muted, volume, speed };
   }, [mediaReady, onEnded, syncMediaPlaying, muted, volume, speed]);
 
-  const nativeVideoSrc = !useSoft && !isLockedEp && !locked && started && play.src ? play.src : "";
+  const nativeVideoSrc = !useSoft && !isLockedEp && !locked && started && activePlaySrc ? activePlaySrc : "";
 
   const attemptNativePlay = useCallback(
     (video: HTMLVideoElement, targetEpKey: string) => {
@@ -1214,7 +1325,7 @@ export default function PlayPage() {
       patchPlay({ started: true, playing: next });
       wakeUi();
       const media = mediaRef.current;
-      if (!media || !play.src) {
+      if (!media || !activePlaySrc) {
         if (next) unlockVideoForAutoplay();
         return;
       }
@@ -1236,7 +1347,7 @@ export default function PlayPage() {
         media.pause();
       }
     },
-    [locked, isLockedEp, epKey, play.src, useSoft, soft, patchPlay, wakeUi, unlockVideoForAutoplay, attemptNativePlay, clearDesktopClickTimer],
+    [locked, isLockedEp, epKey, activePlaySrc, useSoft, soft, patchPlay, wakeUi, unlockVideoForAutoplay, attemptNativePlay, clearDesktopClickTimer],
   );
 
   const togglePlay = useCallback(() => {
@@ -1380,6 +1491,8 @@ export default function PlayPage() {
       }
       if (e.key === "Escape") {
         if (sheet) setSheet(false);
+        if (moreSheet) setMoreSheet(false);
+        if (castSheet) setCastSheet(false);
         return;
       }
       const k = e.key.toLowerCase();
@@ -1457,15 +1570,16 @@ export default function PlayPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [prefs.shortcuts, prefs.speedStep, speed, updateSpeed, sheet, prevEp, nextEp, volume, muted, setMuted, jump, togglePlay, toggleFullscreen, togglePip, applyVolume, flashHud, clock]);
+  }, [prefs.shortcuts, prefs.speedStep, speed, updateSpeed, sheet, moreSheet, castSheet, prevEp, nextEp, volume, muted, setMuted, jump, togglePlay, toggleFullscreen, togglePip, applyVolume, flashHud, clock]);
 
-  // 控制条自动隐藏（播放中 3 秒无操作；宽窄屏双端统一）
+  // 控制条自动隐藏（播放中 3 秒无操作；仅宽屏生效，窄屏由清屏全屏开关控制）
   useEffect(() => {
+    if (isNarrow()) return;
     if (!playing || !ui) return;
-    if (sheet || scrubbing) return;
+    if (sheet || moreSheet || castSheet || scrubbing) return;
     const t = setTimeout(() => setUi(false), 3000);
     return () => clearTimeout(t);
-  }, [playing, ui, uiPulse, sheet, scrubbing]);
+  }, [isNarrow, playing, ui, uiPulse, sheet, moreSheet, castSheet, scrubbing]);
 
   const seekToSec = useCallback(
     (sec: number) => {
@@ -1849,20 +1963,10 @@ export default function PlayPage() {
     }
     if (cancelled) return;
 
-    // 窄屏单击/双击区分
-    if (tapTimerRef.current) {
-      clearTimeout(tapTimerRef.current);
-      tapTimerRef.current = null;
-      suppressBigPlayUntilRef.current = Date.now() + 400;
-      const next = !playing;
-      setPlayIntent(next);
-      flashHud(next ? "播放中" : "已暂停", 700);
-    } else {
-      tapTimerRef.current = setTimeout(() => {
-        tapTimerRef.current = null;
-        setUi((v) => !v);
-      }, 240);
-    }
+    // 窄屏单击立即切换播放/暂停（红果逻辑）
+    const next = !playing;
+    if (!next) suppressBigPlayUntilRef.current = Date.now() + 300;
+    setPlayIntent(next);
   };
 
   /** 桌面舞台单击处理：双击第二击早退，单击延迟 220ms 执行（见下 onStageClickDesktop） */
@@ -1931,19 +2035,292 @@ export default function PlayPage() {
 
   const openDetail = useCallback(() => pushTo(`/series/${sid}`), [pushTo, sid]);
 
-  const isBusy = play.progress !== null || soft === "loading";
-  const hasError = Boolean(isLockedEp || locked || play.error || softFailed || failMsg);
-  const uiVis = hasError || !playing || ui || sheet || scrubbing || isBusy;
+  const openEpisodeSheet = useCallback(() => {
+    setMoreSheet(false);
+    setCastSheet(false);
+    setSheet(true);
+  }, []);
+
+  const openMoreSheet = useCallback(() => {
+    setSheet(false);
+    setCastSheet(false);
+    setMoreSheet(true);
+  }, []);
+
+  const refreshTvDevices = useCallback(async () => {
+    setTvLoading(true);
+    try {
+      const res = await api.get<{ devices: TvDeviceSummary[] }>("/api/tv/devices");
+      setTvDevices(res.devices);
+    } catch {
+      /* 忽略瞬态错误 */
+    } finally {
+      setTvLoading(false);
+    }
+  }, []);
+
+  const openCastSheet = useCallback(() => {
+    setSheet(false);
+    setMoreSheet(false);
+    setCastNotice("");
+    setCastSheet(true);
+    void refreshTvDevices();
+  }, [refreshTvDevices]);
+
+  const handleCastToTv = useCallback(
+    async (deviceId: string) => {
+      if (isLockedEp) return;
+      const pos = Math.floor(clock.get().position || resume.pos || 0);
+      const srcName = detail?.summary.source ?? source ?? "hongguo";
+      // 立即暂停手机端播放器，释放手机端占用
+      setPlayIntent(false);
+      try {
+        await api.post(`/api/tv/devices/${encodeURIComponent(deviceId)}/command`, {
+          type: "load",
+          seriesId: sid,
+          source: srcName,
+          ep: cur,
+          positionSec: pos,
+          quality,
+          speed,
+          title: detail?.summary.title,
+          cover: detail?.summary.cover,
+        });
+        setActiveTvId(deviceId);
+        setActiveTvStatus({
+          seriesId: sid,
+          source: srcName,
+          title: detail?.summary.title ?? "",
+          cover: detail?.summary.cover ?? "",
+          ep: cur,
+          totalEps: total,
+          updatedEps,
+          playing: true,
+          positionSec: pos,
+          durationSec: Math.floor(clock.get().duration || resume.dur || 0),
+          speed,
+          quality,
+          volume: 1,
+          muted: false,
+          state: "loading",
+        });
+        toast("已投屏到电视，现在可以锁屏或切出页面");
+      } catch (e) {
+        void refreshTvDevices();
+        toast(e instanceof Error ? e.message : "投屏失败，请确认电视端保持在线");
+      }
+    },
+    [
+      isLockedEp,
+      clock,
+      resume.pos,
+      resume.dur,
+      detail,
+      source,
+      setPlayIntent,
+      sid,
+      cur,
+      quality,
+      speed,
+      total,
+      updatedEps,
+      toast,
+      refreshTvDevices,
+    ],
+  );
+
+  const handleTvCommand = useCallback(
+    (cmd: TvCommandPayload) => {
+      if (!activeTvId) return;
+      // 乐观更新遥控界面态
+      setActiveTvStatus((prev) => {
+        if (!prev) return prev;
+        switch (cmd.type) {
+          case "play":
+            return { ...prev, playing: true, state: "playing" };
+          case "pause":
+            return { ...prev, playing: false, state: "paused" };
+          case "seek":
+            return { ...prev, positionSec: Math.floor(cmd.positionSec) };
+          case "speed":
+            return { ...prev, speed: cmd.speed };
+          case "quality":
+            return { ...prev, quality: cmd.quality, state: "loading" };
+          case "volume":
+            return {
+              ...prev,
+              volume: cmd.volume,
+              muted: cmd.muted ?? cmd.volume === 0,
+            };
+          case "load":
+            return {
+              ...prev,
+              seriesId: cmd.seriesId,
+              source: cmd.source,
+              ep: cmd.ep,
+              positionSec: Math.floor(cmd.positionSec),
+              quality: cmd.quality,
+              speed: cmd.speed,
+              playing: true,
+              state: "loading",
+            };
+          default:
+            return prev;
+        }
+      });
+      api
+        .post(`/api/tv/devices/${encodeURIComponent(activeTvId)}/command`, cmd)
+        .catch(() => {
+          toast("指令发送失败，请检查电视端是否在线");
+          void refreshTvDevices();
+        });
+    },
+    [activeTvId, toast, refreshTvDevices],
+  );
+
+  const handleStopTvCast = useCallback(() => {
+    const devId = activeTvId;
+    const st = activeTvStatus;
+    setActiveTvId(null);
+    setActiveTvStatus(null);
+    if (devId) {
+      api
+        .post(`/api/tv/devices/${encodeURIComponent(devId)}/command`, { type: "stop" })
+        .catch(() => {});
+    }
+    if (st && st.seriesId === sid && st.ep >= 1) {
+      const targetPos = Math.max(0, st.positionSec || 0);
+      if (st.ep !== cur) {
+        pendingSeekRef.current = { epKey: `${seriesKey}:${st.ep}`, pos: targetPos };
+        switchEpInPlace(st.ep);
+      } else {
+        if (targetPos > 0) seekToSec(targetPos);
+        setPlayIntent(true);
+      }
+    }
+    toast("已结束电视投屏");
+  }, [activeTvId, activeTvStatus, sid, cur, seriesKey, switchEpInPlace, seekToSec, setPlayIntent, toast]);
+
+  const toggleMobileFullscreen = useCallback(() => {
+    setSheet(false);
+    setMoreSheet(false);
+    setCastSheet(false);
+    const next = !cleanScreen;
+    setCleanScreen(next);
+    if (next) {
+      playpageRef.current?.requestFullscreen?.().catch(() => {});
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }, [cleanScreen]);
+
+  const setLandscapeMode = useCallback(
+    (next: boolean) => {
+      patchSeriesPlayPref(seriesKey, { landscape: next });
+      setLandscapeState({ key: seriesKey, value: next });
+      flashHud(next ? "已切换横屏" : "已恢复竖屏", 900);
+    },
+    [seriesKey, flashHud],
+  );
+
+  const handleSelectQuality = useCallback(
+    (q: string) => {
+      if (q === quality) return;
+      setCastPlaintextOverride(null);
+      updateQuality(q);
+      void fetchLink(q, { bypassCache: false, forceStart: started });
+      wakeUi();
+    },
+    [quality, updateQuality, fetchLink, started, wakeUi],
+  );
+
+  const handleTriggerCast = useCallback(async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (castTarget.kind !== "direct" && castTarget.kind !== "plaintext-fallback") return;
+    const targetUrl = castTarget.url;
+    setCastNotice("");
+
+    if (castTarget.kind === "plaintext-fallback") {
+      setCastPlaintextOverride({ epKey, url: targetUrl });
+    }
+    if (appliedVideoRef.current.epKey !== epKey || appliedVideoRef.current.src !== targetUrl || !video.getAttribute("src")) {
+      unlockingVideoRef.current = false;
+      suppressPauseUntilRef.current = Date.now() + 500;
+      if (video.srcObject) video.srcObject = null;
+      appliedVideoRef.current = { epKey, src: targetUrl };
+      video.src = targetUrl;
+      video.muted = muted;
+      video.volume = muted ? 0 : volume;
+      video.playbackRate = parseFloat(speed);
+      try {
+        video.load();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!started || !playing) {
+      desiredPlayRef.current = { key: epKey, want: true, ts: Date.now() };
+      patchPlay({ started: true, playing: true });
+      video.play().catch(() => {});
+    }
+
+    const res = await triggerNativeCast(video, castSupport);
+    if (!res.ok) {
+      if (res.cancelled) {
+        toast("已取消投屏");
+      } else {
+        setCastNotice(res.message);
+      }
+    }
+  }, [castTarget, castSupport, epKey, muted, volume, speed, started, playing, patchPlay, toast]);
+
+  const handleCopyCastUrl = useCallback(
+    async (url: string) => {
+      const ok = await copyTextToClipboard(url);
+      if (ok) toast("已复制本集直链，可粘贴到投屏 App");
+      else toast("复制失败，请手动长按外部打开");
+      return ok;
+    },
+    [toast],
+  );
+
+  const isBusy = !castOverrideUrl && (play.progress !== null || soft === "loading");
+  const hasError = Boolean(isLockedEp || locked || (!castOverrideUrl && (play.error || softFailed)) || failMsg);
+  const uiVis = hasError || !playing || ui || sheet || moreSheet || castSheet || scrubbing || isBusy;
+  const narrowChromeVis = hasError || !cleanScreen;
   const showBigPlay = !hasError && !playing && !isBusy && !linkLoading;
   const stopProp = (e: React.SyntheticEvent) => e.stopPropagation();
 
   const qualityLabel = quality === "auto" ? "自动" : quality;
   const showSwipeSlots = swipePhase !== "idle";
-  const showVideo = Boolean(!isLockedEp && !locked && started && play.src && (useSoft ? soft === "active" : videoReady));
+  const showVideo = Boolean(!isLockedEp && !locked && started && activePlaySrc && (useSoft ? soft === "active" : videoReady));
+  const isDescExpanded = descExpanded?.epKey === epKey && descExpanded.open;
+  const serial = detail?.summary.status === "serial";
+  const statusUnknown = Boolean(detail?.summary.statusUnknown);
+  const activeTvDevice = useMemo(() => {
+    if (!activeTvId) return null;
+    return (
+      tvDevices.find((d) => d.deviceId === activeTvId) ?? {
+        deviceId: activeTvId,
+        name: "客厅电视",
+        code: "----",
+        connectedAt: 0,
+        lastSeenAt: 0,
+        status: activeTvStatus,
+      }
+    );
+  }, [activeTvId, tvDevices, activeTvStatus]);
+  const isAnyCastActive = Boolean(activeTvId) || castState === "connected";
+  const epSummaryText = detail
+    ? serial
+      ? `选集 · 更新至${updatedEps}集 / 共${total}集`
+      : `选集 · 全${total}集${statusUnknown ? "" : " · 已完结"}`
+    : `选集 · 第${cur}集`;
 
   return (
     <SiteShell>
-      <div className={"playpage" + (landscape ? " landscape" : "")}>
+      <div ref={playpageRef} className={"playpage" + (landscape ? " landscape" : "") + (cleanScreen ? " clean" : "")}>
         <div className="stagebox">
           <div
             className={"stage" + (!uiVis && playing ? " idle" : "") + (showSwipeSlots ? " swiping" : "")}
@@ -1984,7 +2361,11 @@ export default function PlayPage() {
                   ref={(el) => {
                     videoRef.current = el;
                     if (!useSoft) mediaRef.current = el;
-                    if (el) (el as HTMLVideoElement & { referrerPolicy?: string }).referrerPolicy = "no-referrer";
+                    if (el) {
+                      (el as HTMLVideoElement & { referrerPolicy?: string }).referrerPolicy = "no-referrer";
+                      el.setAttribute("x-webkit-airplay", "allow");
+                      el.disableRemotePlayback = false;
+                    }
                   }}
                   playsInline
                   preload="metadata"
@@ -2211,24 +2592,52 @@ export default function PlayPage() {
               </div>
             )}
 
-            {/* 窄屏顶栏（左侧返回来源，右侧直达剧集详情） */}
+            {/* 窄屏顶栏（红果同款：< 第X集 + 投屏 + 倍速 + 更多） */}
             <div
               ref={pvTopRef}
-              className={"pvtop" + (uiVis ? "" : " hide")}
+              className={"pvtop" + (narrowChromeVis ? "" : " hide")}
               onClick={stopProp}
               onDoubleClick={stopProp}
               onPointerDown={stopProp}
               onPointerUp={stopProp}
             >
-              <button className="bk" onClick={goBack} aria-label="返回">
-                <Ic n="chevron-left" s={15} />
+              <button type="button" className="pvtop-back" onClick={goBack} aria-label="返回">
+                <Ic n="chevron-left" s={22} />
+                <span>
+                  第{cur}集{isLockedEp ? " (锁定)" : ""}
+                </span>
               </button>
-              <span className="t">
-                {detail?.summary.title ?? ""} · 第 {cur} 集{isLockedEp ? "(锁定)" : ""}
-              </span>
-              <button className="dt" onClick={openDetail} aria-label="详情">
-                详情 <Ic n="chevron-right" s={12} />
-              </button>
+              <div className="pvtop-acts">
+                {!isLockedEp && (
+                  <>
+                    <button
+                      type="button"
+                      className={"pvtop-btn" + (isAnyCastActive ? " on" : "")}
+                      onClick={openCastSheet}
+                      aria-label="投屏"
+                    >
+                      <Ic n="cast" s={19} />
+                    </button>
+                    <button
+                      type="button"
+                      className="pvtop-btn pvtop-speed"
+                      onClick={cycleSpeed}
+                      aria-label="切换倍速"
+                    >
+                      <Ic n="gauge" s={17} />
+                      <span>{speed}</span>
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="pvtop-btn"
+                  onClick={openMoreSheet}
+                  aria-label="更多"
+                >
+                  <Ic n="ellipsis-vertical" s={20} />
+                </button>
+              </div>
             </div>
 
             {/* 宽屏顶栏（自动连播与预热常驻开启，仅保留返回、标题与侧栏折叠图标） */}
@@ -2257,62 +2666,91 @@ export default function PlayPage() {
 
             {!isLockedEp && (
               <>
-                {/* 窄屏右侧悬浮操作轨（无下一集按钮，向上滑动切下一集；倍速/清晰度点击循环切换文字） */}
+                {/* 窄屏右侧悬浮操作轨（红果极简风：收藏 + 下载） */}
                 <div
                   ref={pvRailRef}
-                  className={"pvrail" + (uiVis ? "" : " hide")}
+                  className={"pvrail" + (narrowChromeVis ? "" : " hide")}
                   onClick={stopProp}
                   onDoubleClick={stopProp}
                   onPointerDown={stopProp}
                   onPointerUp={stopProp}
                 >
-                  <button onClick={toggleFav} aria-label={fav ? "取消收藏" : "收藏"}>
+                  <button type="button" onClick={toggleFav} aria-label={fav ? "取消收藏" : "收藏"}>
                     <span className={"ri" + (fav ? " hot" : "")}>
-                      <Ic n="heart" s={16} fill={fav ? "currentColor" : "none"} />
+                      <Ic n="heart" s={24} fill={fav ? "currentColor" : "none"} />
                     </span>
-                    收藏
+                    <span>{fav ? "已收藏" : "收藏"}</span>
                   </button>
-                  <button onClick={downloadCurrentEp} disabled={downloading} aria-label="下载本集">
+                  <button type="button" onClick={downloadCurrentEp} disabled={downloading} aria-label="下载本集">
                     <span className="ri">
-                      <Ic n="download" s={16} />
+                      <Ic n="download" s={24} />
                     </span>
-                    下载
-                  </button>
-                  <button onClick={() => setSheet(true)} aria-label="选集">
-                    <span className="ri">
-                      <Ic n="list" s={16} />
-                    </span>
-                    选集
-                  </button>
-                  <button onClick={cycleSpeed} aria-label="切换倍速">
-                    <span className="ri">
-                      <Ic n="gauge" s={16} />
-                    </span>
-                    {speed}
-                  </button>
-                  <button onClick={cycleQuality} aria-label="切换清晰度">
-                    <span className="ri">
-                      <Ic n="monitor-play" s={16} />
-                    </span>
-                    {qualityLabel}
-                  </button>
-                  <button onClick={toggleLandscape} aria-label={landscape ? "切换竖屏" : "切换横屏"}>
-                    <span className={"ri" + (landscape ? " on" : "")}>
-                      <Ic n="rotate-cw" s={16} />
-                    </span>
-                    {landscape ? "竖屏" : "横屏"}
+                    <span>{downloading ? "取链中" : "下载"}</span>
                   </button>
                 </div>
 
-                {/* 窄屏底部控制栏 */}
+                {/* 窄屏底部信息与贴边细进度条 */}
                 <div
                   ref={pvFootRef}
-                  className={"pvfoot" + (uiVis ? "" : " hide")}
+                  className={"pvfoot" + (narrowChromeVis ? "" : " hide")}
                   onClick={stopProp}
                   onDoubleClick={stopProp}
                   onPointerDown={stopProp}
                   onPointerUp={stopProp}
                 >
+                  <div className="pvinfo">
+                    {(activeTvId || castState !== "disconnected") && (
+                      <button type="button" className="pvcast-pill" onClick={openCastSheet}>
+                        <Ic n="cast" s={12} />
+                        <span>
+                          {activeTvId
+                            ? `已投屏至「${activeTvDevice?.name ?? "客厅电视"}」· 遥控`
+                            : castState === "connected"
+                              ? "正在投屏 · 管理"
+                              : "正在连接电视…"}
+                        </span>
+                      </button>
+                    )}
+                    <button type="button" className="pvinfo-title" onClick={openDetail} aria-label="详情">
+                      <span>{detail?.summary.title ?? ""}</span>
+                      <Ic n="chevron-right" s={15} />
+                    </button>
+                    {(detail?.desc || detail?.summary.tags.length) && (
+                      <div className={"pvinfo-desc" + (isDescExpanded ? " expanded" : "")}>
+                        {isDescExpanded ? (
+                          <>
+                            {(detail.summary.tags.length > 0 || detail.publicData.score !== null) && (
+                              <div className="pvinfo-tags">
+                                {detail.summary.tags.join(" · ")}
+                                {detail.publicData.score !== null ? ` · ${detail.publicData.score}分` : ""}
+                              </div>
+                            )}
+                            <div className="pvinfo-full">{detail.desc}</div>
+                            <button
+                              type="button"
+                              className="pvinfo-toggle"
+                              onClick={() => setDescExpanded({ epKey, open: false })}
+                            >
+                              收起
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <span className="pvinfo-snippet">
+                              {detail.desc || detail.summary.tags.join(" · ")}
+                            </span>
+                            <button
+                              type="button"
+                              className="pvinfo-toggle"
+                              onClick={() => setDescExpanded({ epKey, open: true })}
+                            >
+                              展开
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                   <PlayProgress
                     clock={clock}
                     kind="narrow"
@@ -2326,8 +2764,27 @@ export default function PlayPage() {
                   />
                 </div>
 
-                {/* 窄屏控制栏隐藏态的 2px 静默细进度线 */}
-                {!uiVis && (
+                {/* 清屏全屏退出浮钮（仅窄屏清屏全屏态渲染） */}
+                {cleanScreen && (
+                  <button
+                    type="button"
+                    className="pv-exit-fs"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleMobileFullscreen();
+                    }}
+                    onDoubleClick={stopProp}
+                    onPointerDown={stopProp}
+                    onPointerUp={stopProp}
+                    aria-label="退出全屏"
+                  >
+                    <Ic n="minimize" s={15} />
+                    <span>退出全屏</span>
+                  </button>
+                )}
+
+                {/* 窄屏清屏全屏 / 宽屏控制栏隐藏态的 2px 静默细进度线 */}
+                {(!uiVis || cleanScreen) && (
                   <PlayProgress
                     clock={clock}
                     kind="mini"
@@ -2479,6 +2936,91 @@ export default function PlayPage() {
             openDetail={openDetail}
           />
         </div>
+
+        {/* 窄屏底部纯黑固定停靠栏（选集胶囊 + 全屏清屏按钮） */}
+        {!cleanScreen && (
+          <div
+            className="pvdock"
+            onClick={stopProp}
+            onDoubleClick={stopProp}
+            onPointerDown={stopProp}
+            onPointerUp={stopProp}
+          >
+            <button type="button" className="pvdock-ep" onClick={openEpisodeSheet} aria-label="选集">
+              <span>{epSummaryText}</span>
+              <Ic n="chevron-up" s={16} />
+            </button>
+            <button
+              type="button"
+              className="pvdock-fs"
+              onClick={toggleMobileFullscreen}
+              aria-label="全屏"
+            >
+              <Ic n="fullscreen-box" s={22} />
+            </button>
+          </div>
+        )}
+
+        {/* 窄屏「更多」抽屉 */}
+        <MoreSheet
+          open={moreSheet}
+          onClose={() => setMoreSheet(false)}
+          speed={speed}
+          speedOptions={speedsFor(prefs.speedStep)}
+          onSelectSpeed={(nextSpeed) => {
+            updateSpeed(nextSpeed);
+            if (mediaRef.current) mediaRef.current.playbackRate = parseFloat(nextSpeed);
+          }}
+          quality={quality}
+          qualityOptions={QUALITIES}
+          onSelectQuality={handleSelectQuality}
+          landscape={landscape}
+          onSetLandscape={setLandscapeMode}
+          fav={fav}
+          onToggleFav={toggleFav}
+          downloading={downloading}
+          isLockedEp={isLockedEp}
+          onDownload={downloadCurrentEp}
+          onOpenDetail={openDetail}
+          castState={castState}
+          onOpenCast={openCastSheet}
+        />
+
+        {/* 窄屏「投屏到电视」抽屉 */}
+        <CastSheet
+          open={castSheet}
+          onClose={() => setCastSheet(false)}
+          seriesId={sid}
+          source={detail?.summary.source ?? source ?? "hongguo"}
+          title={detail?.summary.title ?? ""}
+          cover={detail?.summary.cover ?? ""}
+          ep={cur}
+          link={link}
+          useSoft={useSoft}
+          isLockedEp={isLockedEp}
+          castSupport={castSupport}
+          castState={castState}
+          castTarget={castTarget}
+          castNotice={castNotice}
+          onTriggerCast={() => {
+            void handleTriggerCast();
+          }}
+          onCopyUrl={handleCopyCastUrl}
+          tvDevices={tvDevices}
+          tvLoading={tvLoading}
+          activeTvDevice={activeTvDevice}
+          activeTvStatus={activeTvStatus}
+          onRefreshTv={() => {
+            void refreshTvDevices();
+          }}
+          onCastToTv={(deviceId) => {
+            void handleCastToTv(deviceId);
+          }}
+          onTvCommand={handleTvCommand}
+          onStopTvCast={handleStopTvCast}
+          speedOptions={speedsFor(prefs.speedStep)}
+          qualityOptions={QUALITIES}
+        />
       </div>
     </SiteShell>
   );

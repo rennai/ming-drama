@@ -358,10 +358,10 @@ test.describe("找剧页筛选", () => {
     await injectSafeArea();
     const playMetrics = await page.evaluate(() => ({
       pvtopPadTop: parseFloat(getComputedStyle(document.querySelector(".pvtop")!).paddingTop),
-      pvfootPadBottom: parseFloat(getComputedStyle(document.querySelector(".pvfoot")!).paddingBottom),
+      pvdockPadBottom: parseFloat(getComputedStyle(document.querySelector(".pvdock")!).paddingBottom),
     }));
     expect(playMetrics.pvtopPadTop).toBe(69);
-    expect(playMetrics.pvfootPadBottom).toBe(34);
+    expect(playMetrics.pvdockPadBottom).toBe(34);
 
     // 宽屏形态（iPad / 横屏 PWA）：侧栏与内容区避让安全区
     await page.setViewportSize({ width: 1024, height: 768 });

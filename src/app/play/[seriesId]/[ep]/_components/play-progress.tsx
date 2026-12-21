@@ -161,20 +161,21 @@ function PlayProgressImpl({
   }
 
   return (
-    <>
-      <div
-        className={"seekwrap" + (scrubSec !== null ? " drag" : "")}
-        onPointerDown={onSeekDown}
-        onPointerMove={onSeekMove}
-        onPointerUp={onSeekUp}
-        onPointerCancel={onSeekCancel}
-      >
-        {seek}
-      </div>
-      <div className="tm">
-        {fmtClock(dispPos)} / {dispDur > 0 ? fmtClock(dispDur) : "--:--"}
-      </div>
-    </>
+    <div
+      className={"seekwrap" + (scrubSec !== null ? " drag" : "")}
+      role="slider"
+      aria-label="播放进度"
+      aria-valuemin={0}
+      aria-valuemax={Math.round(dispDur)}
+      aria-valuenow={Math.round(dispPos)}
+      aria-valuetext={`${fmtClock(dispPos)} / ${dispDur > 0 ? fmtClock(dispDur) : "--:--"}`}
+      onPointerDown={onSeekDown}
+      onPointerMove={onSeekMove}
+      onPointerUp={onSeekUp}
+      onPointerCancel={onSeekCancel}
+    >
+      {seek}
+    </div>
   );
 }
 

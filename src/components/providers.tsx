@@ -140,7 +140,7 @@ export function Providers({ children }: { children: ReactNode }) {
     const activeScale: Prefs["uiScale"] = prefsSynced
       ? (prefs.uiScale ?? "normal")
       : (readCachedScale() ?? prefs.uiScale ?? "normal");
-    const isPlay = pathname?.startsWith("/play") ?? false;
+    const isPlay = (pathname?.startsWith("/play") || pathname?.startsWith("/tv")) ?? false;
     const apply = () => {
       const dark =
         activeTheme === "dark" ||

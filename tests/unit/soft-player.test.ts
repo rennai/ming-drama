@@ -274,3 +274,47 @@ describe("切集竞态防护", () => {
     expect(video.srcObject).toBe(newerStream);
   });
 });
+
+describe("软解音频自动播放兜底与恢复", () => {
+  it("video.play() 被 NotAllowedError 拦截时自动静音重试并触发 autoplayMuted", async () => {
+    const autoplayMuted = vi.fn();
+    events.autoplayMuted = autoplayMuted;
+    const playMock = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error("blocked"), { name: "NotAllowedError" }))
+      .mockResolvedValueOnce(undefined);
+    HTMLMediaElement.prototype.play = playMock;
+
+    const controls = await startSoftPlayer(setup(), loadFake);
+    expect(playMock).toHaveBeenCalledTimes(2);
+    expect(video.muted).toBe(true);
+    expect(autoplayMuted).toHaveBeenCalledTimes(1);
+    expect(controls.isAudioSuspended?.()).toBe(true);
+
+    await controls.resumeAudio?.();
+    expect(video.muted).toBe(false);
+  });
+
+  it("音频上下文被挂起时触发 autoplayMuted，并支持 resumeAudio 恢复", async () => {
+    const autoplayMuted = vi.fn();
+    events.autoplayMuted = autoplayMuted;
+    class SuspendedPlayer extends FakePlayer {
+      suspended = true;
+      isSuspended() {
+        return this.suspended;
+      }
+      async resume() {
+        this.calls.push("resume");
+      }
+    }
+    const controls = await startSoftPlayer(setup(), async () => ({ default: SuspendedPlayer }));
+    await controls.play();
+    expect(autoplayMuted).toHaveBeenCalledTimes(1);
+    expect(controls.isAudioSuspended?.()).toBe(true);
+
+    (FakePlayer.last as SuspendedPlayer).suspended = false;
+    await controls.resumeAudio?.();
+    expect(FakePlayer.last.calls).toContain("resume");
+    expect(controls.isAudioSuspended?.()).toBe(false);
+  });
+});

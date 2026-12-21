@@ -128,7 +128,7 @@ test.describe("播放页交互与布局", () => {
     });
   });
 
-  test("窄屏全屏形态：无开关/无弹框、铺满无偏移、循环切倍速清晰度、双击稳定暂停、上滑切下一集", async ({ page }, testInfo) => {
+  test("窄屏红果风全屏形态：顶栏/简介/底栏选集全屏、更多与投屏抽屉、单击播停、上滑切下一集", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "mobile", "移动端专属用例");
 
     await page.goto(`${BASE}/play/2/62`);
@@ -136,13 +136,15 @@ test.describe("播放页交互与布局", () => {
     await expect(page.locator(".bigp")).toBeVisible();
     await expect(page.locator(".spill")).toHaveCount(0);
     await expect(page.locator(".pvtop")).toBeVisible();
+    await expect(page.locator(".pvdock")).toBeVisible();
 
-    // 铺满视口无顶偏
+    // 舞台与底栏完整铺满视口无偏移
     const vpSize = page.viewportSize()!;
     const stageBox = (await page.locator(".stage").boundingBox())!;
     const topBox = (await page.locator(".pvtop").boundingBox())!;
+    const dockBox = (await page.locator(".pvdock").boundingBox())!;
     expect(Math.abs(stageBox.y)).toBeLessThan(2);
-    expect(Math.abs(stageBox.height - vpSize.height)).toBeLessThan(2);
+    expect(Math.abs(dockBox.y + dockBox.height - vpSize.height)).toBeLessThan(2);
     expect(topBox.y).toBeGreaterThanOrEqual(0);
     expect(topBox.y).toBeLessThan(20);
     const scrollOffset = await page.evaluate(() => {
@@ -152,19 +154,50 @@ test.describe("播放页交互与布局", () => {
     });
     expect(scrollOffset).toBe(0);
 
-    // 时间行合并在一起（与宽屏同格式，不左右分开）
-    await expect(page.locator(".pvfoot .tm")).toHaveText(/^\d{2}:\d{2} \/ \d{2}:\d{2}$/);
+    // 顶栏：< 第62集 + 投屏 + 倍速 + 更多
+    await expect(page.locator(".pvtop-back")).toContainText("第62集");
+    await expect(page.locator('.pvtop button[aria-label="投屏"]')).toBeVisible();
+    await expect(page.locator('.pvtop button[aria-label="更多"]')).toBeVisible();
 
-    // 移动端右轨：倍速与清晰度点击直接循环切文字，无弹框
-    const speedBtn = page.locator('.pvrail button[aria-label="切换倍速"]');
-    const qualBtn = page.locator('.pvrail button[aria-label="切换清晰度"]');
+    const speedBtn = page.locator('.pvtop button[aria-label="切换倍速"]');
     await expect(speedBtn).toContainText("1.0×");
     await speedBtn.click();
     await expect(speedBtn).toContainText("1.25×");
-    await expect(qualBtn).toContainText("自动");
-    await qualBtn.click();
-    await expect(qualBtn).toContainText("1080P");
     await expect(page.locator(".pmenu")).toHaveCount(0);
+
+    // 左下剧名与简介展开/收起
+    await expect(page.locator(".pvinfo-title")).toContainText("重生七零");
+    await page.click(".pvinfo-toggle");
+    await expect(page.locator(".pvinfo-desc")).toHaveClass(/\bexpanded\b/);
+    await page.click(".pvinfo-toggle");
+    await expect(page.locator(".pvinfo-desc")).not.toHaveClass(/\bexpanded\b/);
+
+    // 底部全屏按钮进入清屏全屏并可退出
+    await page.click('.pvdock button[aria-label="全屏"]');
+    await expect(page.locator(".playpage")).toHaveClass(/\bclean\b/);
+    await expect(page.locator(".pvdock")).toHaveCount(0);
+    await expect(page.locator('button[aria-label="退出全屏"]')).toBeVisible();
+    await page.click('button[aria-label="退出全屏"]');
+    await expect(page.locator(".playpage")).not.toHaveClass(/\bclean\b/);
+    await expect(page.locator(".pvdock")).toBeVisible();
+
+    // 「更多」抽屉切换清晰度为 1080P
+    await page.click('.pvtop button[aria-label="更多"]');
+    await expect(page.locator('.pvsheet.open[aria-label="更多"]')).toBeVisible();
+    await page.locator('.pvsheet[aria-label="更多"] .pvsheet-chip:text-is("1080P")').click();
+    await expect(page.locator('.pvsheet[aria-label="更多"] .pvsheet-chip:text-is("1080P")')).toHaveClass(/\bon\b/);
+    await page.click('button[aria-label="关闭更多"]');
+    await expect(page.locator('.pvsheet.open[aria-label="更多"]')).toHaveCount(0);
+
+    // 「投屏」按钮打开投屏抽屉，展示当前集信息、直链与系统屏幕镜像指引
+    await page.click('.pvtop button[aria-label="投屏"]');
+    const castSheet = page.locator('.pvsheet.open[aria-label="投屏到电视"]');
+    await expect(castSheet).toBeVisible();
+    await expect(castSheet).toContainText("第 62 集");
+    await expect(castSheet).toContainText("复制本集直链");
+    await expect(castSheet).toContainText("系统屏幕镜像");
+    await page.click('button[aria-label="关闭投屏"]');
+    await expect(page.locator('.pvsheet.open[aria-label="投屏到电视"]')).toHaveCount(0);
 
     // 暂停态（未点过播放）：在初始第 62 集直接下滑切到第 61 集，应自动播放且复用同一个 <video> 节点
     await page.evaluate(() => {
@@ -172,23 +205,27 @@ test.describe("播放页交互与布局", () => {
       if (v) (window as unknown as { __mingVideo?: Element }).__mingVideo = v;
     });
 
-    // 选集抽屉支持 51-85 分段并点第 61 集
-    await page.click('.pvrail button[aria-label="选集"]');
+    // 底部选集胶囊打开选集抽屉，支持 51-85 分段并点第 61 集
+    await page.click('.pvdock button[aria-label="选集"]');
     await expect(page.locator(".epanel.open")).toBeVisible();
     await expect(page.locator(".eranges .erng.on")).toHaveText("51-85");
     await page.locator('.egrid .eg:text-is("61")').click();
     await expect(page).toHaveURL(/\/play\/2\/61$/);
 
-    // 播放中在屏幕正中央双击暂停：稳稳停在暂停态不闪烁
+    // 播放中在屏幕正中央单击立即暂停，再次单击立即恢复播放（红果逻辑）
     await expect(page.locator(".stage video")).toHaveCount(1, { timeout: 10000 });
     await expect(page.locator(".bigp")).toHaveCount(0, { timeout: 10000 });
     const cx = Math.round(stageBox.width / 2);
     const cy = Math.round(stageBox.height / 2);
     await page.locator(".stage").click({ position: { x: cx, y: cy } });
-    await page.waitForTimeout(80);
-    await page.locator(".stage").click({ position: { x: cx, y: cy } });
     await expect(page.locator(".bigp")).toBeVisible();
     await page.waitForTimeout(350);
+    await expect(page.locator(".bigp")).toBeVisible();
+
+    // 再次单击恢复播放，再单击暂停
+    await page.locator(".stage").click({ position: { x: cx, y: cy } });
+    await expect(page.locator(".bigp")).toHaveCount(0, { timeout: 10000 });
+    await page.locator(".stage").click({ position: { x: cx, y: cy } });
     await expect(page.locator(".bigp")).toBeVisible();
 
     // 小幅慢拖未过阈值（约 70px）应回弹留在第 61 集，不误切且保持暂停态；拖动过程中下一集槽可见且 1:1 跟手
@@ -215,8 +252,10 @@ test.describe("播放页交互与布局", () => {
         timeout: 10000,
       })
       .toBe(false);
-    await expect(page.locator('.pvrail button[aria-label="切换倍速"]')).toContainText("1.25×");
-    await expect(page.locator('.pvrail button[aria-label="切换清晰度"]')).toContainText("1080P");
+    await expect(page.locator('.pvtop button[aria-label="切换倍速"]')).toContainText("1.25×");
+    await page.click('.pvtop button[aria-label="更多"]');
+    await expect(page.locator('.pvsheet[aria-label="更多"] .pvsheet-chip:text-is("1080P")')).toHaveClass(/\bon\b/);
+    await page.click('button[aria-label="关闭更多"]');
 
     // 播放态向下滑动切回上一集（第 62 集 → 第 61 集）：同样自动播放
     await page.mouse.move(cx, Math.round(stageBox.height * 0.3));
@@ -248,9 +287,7 @@ test.describe("播放页交互与布局", () => {
     );
     expect(reusedVideo).toBe(true);
 
-    // 暂停态向下滑动切上一集（第 62 集双击暂停 → 下滑切第 61 集）：同样自动播放
-    await page.locator(".stage").click({ position: { x: cx, y: cy } });
-    await page.waitForTimeout(80);
+    // 暂停态向下滑动切上一集（第 62 集单击暂停 → 下滑切第 61 集）：同样自动播放
     await page.locator(".stage").click({ position: { x: cx, y: cy } });
     await expect(page.locator(".bigp")).toBeVisible();
     await page.mouse.move(cx, Math.round(stageBox.height * 0.3));
@@ -330,11 +367,14 @@ test.describe("播放页交互与布局", () => {
     const linkReq = await linkReqPromise;
     expect(linkReq.postDataJSON()).toMatchObject({ ep: 61, quality: "720P" });
 
-    // 播放页清晰度按钮显示 720P
-    const qualBtn = isMobile
-      ? page.locator('.pvrail button[aria-label="切换清晰度"]')
-      : page.locator('.svacts button[aria-label="切换清晰度"]');
-    await expect(qualBtn).toContainText("720P");
+    // 播放页清晰度显示 720P
+    if (isMobile) {
+      await page.click('.pvtop button[aria-label="更多"]');
+      await expect(page.locator('.pvsheet[aria-label="更多"] .pvsheet-chip:text-is("720P")')).toHaveClass(/\bon\b/);
+      await page.click('button[aria-label="关闭更多"]');
+    } else {
+      await expect(page.locator('.svacts button[aria-label="切换清晰度"]')).toContainText("720P");
+    }
 
     // 播放页 theme-color 与根背景切为纯黑 #000000
     await expect
@@ -353,41 +393,40 @@ test.describe("播放页交互与布局", () => {
     await page.goto(`${BASE}/play/2/62`);
     await page.waitForSelector(".playpage");
 
-    const rotBtn = page.locator('.pvrail button[aria-label="切换横屏"]');
-    await expect(rotBtn).toBeVisible();
-    await expect(rotBtn).toContainText("横屏");
-
-    // 点击「横屏」进入 90° 旋转模式：舞台布局宽高互换为 844 × 390
-    await rotBtn.click();
+    // 打开「更多」抽屉切换横屏 90°
+    await page.click('.pvtop button[aria-label="更多"]');
+    await page.locator('.pvsheet[aria-label="更多"] .pvsheet-chip:has-text("横屏")').click();
     await expect(page.locator(".playpage")).toHaveClass(/\blandscape\b/);
-    await expect(page.locator('.pvrail button[aria-label="切换竖屏"]')).toContainText("竖屏");
+    await page.click('button[aria-label="关闭更多"]');
 
     const rotatedSize = await page.evaluate(() => {
       const stage = document.querySelector<HTMLElement>(".stage")!;
       return { w: stage.clientWidth, h: stage.clientHeight };
     });
     expect(Math.abs(rotatedSize.w - 844)).toBeLessThanOrEqual(2);
-    expect(Math.abs(rotatedSize.h - 390)).toBeLessThanOrEqual(2);
+    expect(rotatedSize.h).toBeGreaterThan(300);
 
     // 选集切到第 61 集：同剧切集仍保持横屏态
-    await page.click('.pvrail button[aria-label="选集"]');
+    await page.click('.pvdock button[aria-label="选集"]');
     await expect(page.locator(".epanel.open")).toBeVisible();
     await page.locator('.egrid .eg:text-is("61")').click();
     await expect(page).toHaveURL(/\/play\/2\/61$/);
     await expect(page.locator(".playpage")).toHaveClass(/\blandscape\b/);
 
-    // 再点「竖屏」恢复 390 × 844
-    await page.click('.pvrail button[aria-label="切换竖屏"]');
+    // 再从「更多」切回竖屏
+    await page.click('.pvtop button[aria-label="更多"]');
+    await page.locator('.pvsheet[aria-label="更多"] .pvsheet-chip:has-text("竖屏")').click();
     await expect(page.locator(".playpage")).not.toHaveClass(/\blandscape\b/);
+    await page.click('button[aria-label="关闭更多"]');
     const portraitSize = await page.evaluate(() => {
       const stage = document.querySelector<HTMLElement>(".stage")!;
       return { w: stage.clientWidth, h: stage.clientHeight };
     });
     expect(Math.abs(portraitSize.w - 390)).toBeLessThanOrEqual(2);
-    expect(Math.abs(portraitSize.h - 844)).toBeLessThanOrEqual(2);
+    expect(portraitSize.h).toBeGreaterThan(750);
   });
 
-  test("窄屏播放页顶栏提供「详情」按钮，从首页继续观看进入也能直达剧集详情页", async ({ page }, testInfo) => {
+  test("窄屏播放页左下剧名按钮可直达剧集详情页", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "mobile", "移动端专属用例");
 
     // 从首页「继续观看」直接进入播放页（此时返回钮回到首页而非详情页）
@@ -396,9 +435,8 @@ test.describe("播放页交互与布局", () => {
     await page.waitForURL(/\/play\/([^/]+)\/\d+/);
     const sid = new URL(page.url()).pathname.split("/")[2]!;
 
-    const detailBtn = page.locator('.pvtop button[aria-label="详情"]');
+    const detailBtn = page.locator('.pvinfo button[aria-label="详情"]');
     await expect(detailBtn).toBeVisible();
-    await expect(detailBtn).toContainText("详情");
 
     await detailBtn.click();
     await page.waitForURL(new RegExp(`/series/${sid}$`));

@@ -82,8 +82,19 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
   const wasmBase = revision ? `${wasmBaseUrl}/v/${revision}` : wasmBaseUrl;
   const stream = new MediaStream();
   video.srcObject = stream;
-  // 流里还没有轨道时 play() 的 Promise 不会返回，所以不等它
-  video.play().catch(() => {});
+  // 流里还没有轨道时 play() 的 Promise 不会返回，所以不等它；若因未解锁被拒则降级静音并通知页面提示
+  const initPlay = video.play();
+  if (initPlay && typeof initPlay.catch === "function") {
+    initPlay.catch((err: unknown) => {
+      const name = err && typeof err === "object" ? (err as { name?: string }).name : "";
+      if (name === "NotAllowedError" && !video.muted) {
+        video.muted = true;
+        events.autoplayMuted?.();
+        const mutedPlay = video.play();
+        if (mutedPlay && typeof mutedPlay.catch === "function") mutedPlay.catch(() => {});
+      }
+    });
+  }
 
   const player = new AVPlayer({
     container: stream,
@@ -118,7 +129,24 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
   };
 
   const controls: MediaControls = {
-    play: () => enqueue(() => player.play()),
+    play: () =>
+      enqueue(async () => {
+        await player.play();
+        const maybe = player as unknown as {
+          isSuspended?: () => boolean;
+          resume?: () => Promise<void>;
+        };
+        if (typeof maybe.isSuspended === "function" && maybe.isSuspended()) {
+          try {
+            await maybe.resume?.();
+          } catch {
+            /* ignore */
+          }
+          if (maybe.isSuspended()) {
+            events.autoplayMuted?.();
+          }
+        }
+      }),
     pause: () => enqueue(() => player.pause()),
     get currentTime() {
       return toSeconds(player.currentTime);
@@ -140,6 +168,25 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
     },
     set volume(volume: number) {
       player.setVolume(volume);
+    },
+    resumeAudio: async () => {
+      const maybe = player as unknown as { resume?: () => Promise<void> };
+      if (typeof maybe.resume === "function") {
+        try {
+          await maybe.resume();
+        } catch {
+          /* ignore */
+        }
+      }
+      video.muted = false;
+      if (video.paused) {
+        const p = video.play();
+        if (p && typeof p.catch === "function") await p.catch(() => {});
+      }
+    },
+    isAudioSuspended: () => {
+      const maybe = player as unknown as { isSuspended?: () => boolean };
+      return Boolean((typeof maybe.isSuspended === "function" && maybe.isSuspended()) || video.muted);
     },
     destroy: () => {
       for (const [name, listener] of listeners) player.off(name, listener);

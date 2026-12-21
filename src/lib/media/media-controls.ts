@@ -14,6 +14,10 @@ export interface MediaControls {
   playbackRate: number;
   /** 0 到 1 */
   volume: number;
+  /** 软解独有：恢复被浏览器策略挂起的音频上下文并解除静音 */
+  resumeAudio?(): Promise<void>;
+  /** 软解独有：判断音频输出是否处于被挂起或静音状态 */
+  isAudioSuspended?(): boolean;
   /** 软解独有：收掉解码线程与资源。原生 `<video>` 没有这一项 */
   destroy?(): void;
 }
@@ -27,4 +31,6 @@ export interface MediaEvents {
   pause?(): void;
   end?(): void;
   error?(message: string): void;
+  /** 浏览器策略拦截了自动有声播放并自动回退为静音 */
+  autoplayMuted?(): void;
 }
