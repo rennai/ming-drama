@@ -55,6 +55,20 @@ export const POST = withAuth<{ id: string }>(async ({ req, params, session }) =>
   if (!isFixedMode()) {
     const guard = await assertPublicHttpUrl(body.url);
     if (!guard.ok) return jsonError("URL_REJECTED", `媒体地址校验未通过：${guard.reason}`, 502);
+    if (body.backupUrl && !(await assertPublicHttpUrl(body.backupUrl)).ok) {
+      delete body.backupUrl;
+    }
+    const cleanVariants = [];
+    for (const v of body.variants) {
+      if (!(await assertPublicHttpUrl(v.url)).ok) continue;
+      if (v.backupUrl && !(await assertPublicHttpUrl(v.backupUrl)).ok) {
+        const { backupUrl: _drop, ...rest } = v;
+        cleanVariants.push(rest);
+      } else {
+        cleanVariants.push(v);
+      }
+    }
+    body.variants = cleanVariants;
   }
 
   return NextResponse.json({

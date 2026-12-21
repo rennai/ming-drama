@@ -19,6 +19,8 @@ export interface ParsedProxy {
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 5;
+const DEFAULT_MAX_BODY_BYTES = 16 * 1024 * 1024;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 export function getUpstreamProxy(): string | null {
   const raw = process.env.MINGDRAMA_UPSTREAM_PROXY?.trim();
@@ -121,13 +123,18 @@ class SocketReader {
   }
 }
 
-function connectRawProxySocket(proxy: ParsedProxy, timeoutMs: number): Promise<net.Socket> {
+function connectRawProxySocket(proxy: ParsedProxy, timeoutMs: number, signal?: AbortSignal): Promise<net.Socket> {
+  if (signal?.aborted) {
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
   return new Promise((resolve, reject) => {
     let settled = false;
+    const onAbort = () => finish(new DOMException("Aborted", "AbortError") as unknown as Error, socket);
     const finish = (err?: Error, sock?: net.Socket) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       if (err) {
         sock?.destroy();
         reject(err);
@@ -142,6 +149,7 @@ function connectRawProxySocket(proxy: ParsedProxy, timeoutMs: number): Promise<n
           )
         : net.connect({ host: proxy.host, port: proxy.port }, () => finish(undefined, socket));
     const timer = setTimeout(() => finish(new Error("UPSTREAM_PROXY_TIMEOUT"), socket), timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
     socket.once("error", (err) => finish(err, socket));
   });
 }
@@ -230,11 +238,14 @@ export async function openProxySocket(
   targetHost: string,
   targetPort: number,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  signal?: AbortSignal,
 ): Promise<net.Socket> {
   const proxy = parseProxyUrl(proxyRaw);
   const deadline = Date.now() + timeoutMs;
-  const socket = await connectRawProxySocket(proxy, timeoutMs);
+  const socket = await connectRawProxySocket(proxy, timeoutMs, signal);
   let timer: NodeJS.Timeout | null = null;
+  const onAbort = () => socket.destroy(new Error("Aborted"));
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     const remaining = Math.max(100, deadline - Date.now());
     await Promise.race([
@@ -251,28 +262,49 @@ export async function openProxySocket(
     throw err;
   } finally {
     if (timer) clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
   }
 }
 
-function upgradeTls(socket: net.Socket, servername: string, timeoutMs: number): Promise<tls.TLSSocket> {
+function upgradeTls(
+  socket: net.Socket,
+  servername: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<tls.TLSSocket> {
+  if (signal?.aborted) {
+    socket.destroy();
+    return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+  }
   return new Promise((resolve, reject) => {
     let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      tlsSock.destroy();
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
     const tlsSock = tls.connect({ socket, servername, rejectUnauthorized: true }, () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve(tlsSock);
     });
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener("abort", onAbort);
       tlsSock.destroy();
       reject(new Error("UPSTREAM_PROXY_TLS_TIMEOUT"));
     }, timeoutMs);
+    signal?.addEventListener("abort", onAbort, { once: true });
     tlsSock.once("error", (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       tlsSock.destroy();
       reject(err);
     });
@@ -288,18 +320,23 @@ function normalizeBody(body: BodyInit | null | undefined): Buffer | null {
   throw new Error("UPSTREAM_PROXY_UNSUPPORTED_BODY");
 }
 
-function decodeBody(raw: Buffer, encoding: string | string[] | undefined): Buffer {
+function decodeBody(
+  raw: Buffer,
+  encoding: string | string[] | undefined,
+  maxBytes = DEFAULT_MAX_BODY_BYTES,
+): Buffer {
   const kind = String(encoding ?? "").trim().toLowerCase();
+  const options = { maxOutputLength: maxBytes };
   if (!kind || kind === "identity") return raw;
-  if (kind === "gzip" || kind === "x-gzip") return gunzipSync(raw);
+  if (kind === "gzip" || kind === "x-gzip") return gunzipSync(raw, options);
   if (kind === "deflate") {
     try {
-      return inflateSync(raw);
+      return inflateSync(raw, options);
     } catch {
-      return inflateRawSync(raw);
+      return inflateRawSync(raw, options);
     }
   }
-  if (kind === "br") return brotliDecompressSync(raw);
+  if (kind === "br") return brotliDecompressSync(raw, options);
   return raw;
 }
 
@@ -310,6 +347,7 @@ async function sendOnceViaProxy(
   headersInit: HeadersInit | undefined,
   bodyBuf: Buffer | null,
   signal: AbortSignal | undefined,
+  maxBytes = DEFAULT_MAX_BODY_BYTES,
 ): Promise<Response> {
   if (signal?.aborted) {
     throw signal.reason ?? new DOMException("Aborted", "AbortError");
@@ -327,7 +365,7 @@ async function sendOnceViaProxy(
 
   if (!isHttpsTarget && (proxy.protocol === "http:" || proxy.protocol === "https:")) {
     // Plain HTTP target via HTTP/HTTPS proxy uses absolute-URI form
-    socket = await connectRawProxySocket(proxy, DEFAULT_TIMEOUT_MS);
+    socket = await connectRawProxySocket(proxy, DEFAULT_TIMEOUT_MS, signal);
     requestPath = target.href;
     outHeaders["host"] ??= target.host;
     if (proxy.username || proxy.password) {
@@ -335,8 +373,8 @@ async function sendOnceViaProxy(
       outHeaders["proxy-authorization"] = `Basic ${token}`;
     }
   } else {
-    const tunnel = await openProxySocket(proxyRaw, target.hostname, targetPort, DEFAULT_TIMEOUT_MS);
-    socket = isHttpsTarget ? await upgradeTls(tunnel, target.hostname, DEFAULT_TIMEOUT_MS) : tunnel;
+    const tunnel = await openProxySocket(proxyRaw, target.hostname, targetPort, DEFAULT_TIMEOUT_MS, signal);
+    socket = isHttpsTarget ? await upgradeTls(tunnel, target.hostname, DEFAULT_TIMEOUT_MS, signal) : tunnel;
   }
 
   if (bodyBuf && !Object.keys(outHeaders).some((k) => k.toLowerCase() === "content-length")) {
@@ -349,6 +387,7 @@ async function sendOnceViaProxy(
   (singleAgent as unknown as { createConnection: () => net.Socket }).createConnection = () => socket;
 
   return new Promise<Response>((resolve, reject) => {
+    let settled = false;
     const req = (isHttpsTarget ? https.request : http.request)(
       {
         hostname: target.hostname,
@@ -359,9 +398,35 @@ async function sendOnceViaProxy(
         agent: singleAgent,
       },
       (res) => {
+        const declared = Number(res.headers["content-length"] ?? 0);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+          settled = true;
+          cleanup();
+          const err = new Error("WEB_RESPONSE_TOO_LARGE");
+          res.destroy(err);
+          req.destroy(err);
+          reject(err);
+          return;
+        }
         const chunks: Buffer[] = [];
-        res.on("data", (c: Buffer) => chunks.push(c));
+        let received = 0;
+        res.on("data", (c: Buffer) => {
+          if (settled) return;
+          received += c.byteLength;
+          if (received > maxBytes) {
+            settled = true;
+            cleanup();
+            const err = new Error("WEB_RESPONSE_TOO_LARGE");
+            res.destroy(err);
+            req.destroy(err);
+            reject(err);
+            return;
+          }
+          chunks.push(c);
+        });
         res.on("end", () => {
+          if (settled) return;
+          settled = true;
           cleanup();
           const status = res.statusCode ?? 200;
           const headers = new Headers();
@@ -373,9 +438,15 @@ async function sendOnceViaProxy(
               headers.set(k, Array.isArray(v) ? v.join(", ") : v);
             }
           }
-          const raw = Buffer.concat(chunks);
+          const raw = Buffer.concat(chunks, received);
           const encoding = res.headers["content-encoding"];
-          const decoded = raw.length ? decodeBody(raw, encoding) : raw;
+          let decoded: Buffer;
+          try {
+            decoded = raw.length ? decodeBody(raw, encoding, maxBytes) : raw;
+          } catch {
+            reject(new Error("WEB_RESPONSE_TOO_LARGE"));
+            return;
+          }
           if (encoding) {
             headers.delete("content-encoding");
             headers.delete("content-length");
@@ -390,6 +461,8 @@ async function sendOnceViaProxy(
           );
         });
         res.on("error", (err) => {
+          if (settled) return;
+          settled = true;
           cleanup();
           reject(err);
         });
@@ -397,6 +470,8 @@ async function sendOnceViaProxy(
     );
 
     const onAbort = () => {
+      if (settled) return;
+      settled = true;
       cleanup();
       const reason = signal?.reason ?? new DOMException("Aborted", "AbortError");
       req.destroy(reason instanceof Error ? reason : new Error(String(reason)));
@@ -407,6 +482,8 @@ async function sendOnceViaProxy(
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     req.on("error", (err) => {
+      if (settled) return;
+      settled = true;
       cleanup();
       reject(err);
     });
@@ -417,11 +494,33 @@ async function sendOnceViaProxy(
 
 /**
  * 若配置了 MINGDRAMA_UPSTREAM_PROXY，则通过 HTTP/HTTPS/SOCKS5 代理发出请求；
- * 未配置时直接调用原生 fetch。
+ * 未配置时直接调用原生 fetch（自动跟随跳转时对每跳执行公网校验，防 302 跳内网）。
  */
 export async function upstreamFetch(url: string | URL, init: RequestInit = {}): Promise<Response> {
   const proxy = getUpstreamProxy();
-  if (!proxy) return fetch(url, init);
+  if (!proxy) {
+    const redirectMode = init.redirect ?? "follow";
+    if (redirectMode !== "follow") return fetch(url, init);
+    let current = String(url);
+    let method = (init.method ?? "GET").toUpperCase();
+    let body = init.body;
+    for (let hop = 0; ; hop++) {
+      const res = await fetch(current, { ...init, method, body, redirect: "manual" });
+      if (!REDIRECT_STATUSES.has(res.status)) return res;
+      const loc = res.headers.get("location");
+      await res.body?.cancel().catch(() => {});
+      if (!loc) return res;
+      if (hop >= MAX_REDIRECTS) throw new Error("UPSTREAM_TOO_MANY_REDIRECTS");
+      const nextUrl = new URL(loc, new URL(current));
+      const guard = await assertPublicHttpUrl(nextUrl.href);
+      if (!guard.ok) throw new Error(`WEB_ADDRESS_REJECTED: ${guard.reason}`);
+      if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+        method = "GET";
+        body = undefined;
+      }
+      current = nextUrl.href;
+    }
+  }
 
   let current = new URL(String(url));
   let method = (init.method ?? "GET").toUpperCase();
@@ -431,7 +530,7 @@ export async function upstreamFetch(url: string | URL, init: RequestInit = {}): 
 
   for (let hop = 0; ; hop++) {
     const res = await sendOnceViaProxy(proxy, current, method, init.headers, bodyBuf, signal);
-    if (redirectMode !== "follow" || ![301, 302, 303, 307, 308].includes(res.status)) {
+    if (redirectMode !== "follow" || !REDIRECT_STATUSES.has(res.status)) {
       return res;
     }
     if (hop >= MAX_REDIRECTS) throw new Error("UPSTREAM_TOO_MANY_REDIRECTS");

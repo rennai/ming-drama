@@ -949,3 +949,111 @@ test.describe("全站核心交互修复回归（设置/历史/收藏）", () => 
     expect(await page.evaluate(() => localStorage.getItem("mingdrama:scale"))).toBe("normal");
   });
 });
+
+test.describe("认证一致性、并发邀请码与防绕过加固", () => {
+  test("含大写字母与连字符及 2 位用户名可正常建号、注册并登录", async ({ request }, testInfo) => {
+    const admin = await login("aming", "ming-drama-admin");
+    const tag = testInfo.project.name === "mobile" ? "m" : "d";
+    const mixedUser = `Alice-${tag}${Date.now() % 1000}`;
+    const shortUser = tag === "d" ? "ab" : "cd";
+
+    // 管理员建含大写与连字符账号
+    const createRes = await request.post(`${BASE}/api/admin/users`, {
+      headers: { cookie: admin.cookie },
+      data: { username: mixedUser, name: "大写连字符", password: "password-123456" },
+    });
+    expect(createRes.status()).toBe(200);
+    // 原大小写与全小写均能登录
+    expect((await login(mixedUser, "password-123456")).res.status).toBe(200);
+    expect((await login(mixedUser.toLowerCase(), "password-123456")).res.status).toBe(200);
+
+    // 开放注册 2 位短用户名
+    await request.put(`${BASE}/api/admin/config`, {
+      headers: { cookie: admin.cookie },
+      data: { open_registration: true, invite_code_required: false },
+    });
+    try {
+      const regRes = await request.post(`${BASE}/api/auth/register`, {
+        data: { username: shortUser, password: "password-123456", name: "短名" },
+      });
+      expect(regRes.status()).toBe(200);
+      expect((await login(shortUser, "password-123456")).res.status).toBe(200);
+    } finally {
+      await request.put(`${BASE}/api/admin/config`, {
+        headers: { cookie: admin.cookie },
+        data: { open_registration: false },
+      });
+    }
+  });
+
+  test("单次邀请码并发注册仅 1 个成功，其余全部拒绝", async ({ request }) => {
+    const admin = await login("aming", "ming-drama-admin");
+    await request.put(`${BASE}/api/admin/config`, {
+      headers: { cookie: admin.cookie },
+      data: { open_registration: true, invite_code_required: true },
+    });
+    try {
+      const inv = await (
+        await request.post(`${BASE}/api/admin/invites`, {
+          headers: { cookie: admin.cookie },
+          data: { maxUses: 1, days: 7 },
+        })
+      ).json();
+      expect(inv.code).toBeTruthy();
+
+      const stamp = Date.now() % 100000;
+      const responses = await Promise.all(
+        Array.from({ length: 5 }, (_, idx) =>
+          request.post(`${BASE}/api/auth/register`, {
+            data: {
+              username: `conc${stamp}_${idx}`,
+              password: "password-123456",
+              name: `并发${idx}`,
+              inviteCode: inv.code,
+            },
+          }),
+        ),
+      );
+      const statuses = responses.map((r) => r.status());
+      expect(statuses.filter((s) => s === 200)).toHaveLength(1);
+      expect(statuses.filter((s) => s === 403)).toHaveLength(4);
+    } finally {
+      await request.put(`${BASE}/api/admin/config`, {
+        headers: { cookie: admin.cookie },
+        data: { open_registration: false, invite_code_required: false },
+      });
+    }
+  });
+
+  test("/login?from=%2F%2Fevil.com 登录后仅跳转站内 /", async ({ page }) => {
+    await page.goto(`${BASE}/login?from=%2F%2Fevil.com`);
+    await page.fill(".lcard input >> nth=0", "aming");
+    await page.fill(".lcard input[type=password]", "ming-drama-admin");
+    await page.click(".btnin");
+    await page.waitForURL(`${BASE}/`, { timeout: 15000 });
+    expect(new URL(page.url()).origin).toBe(BASE);
+    expect(new URL(page.url()).pathname).toBe("/");
+  });
+
+  test("伪造不同 X-Forwarded-For 请求头连续错密码 5 次仍触发 429 LOCKED", async ({ request }) => {
+    const admin = await login("aming", "ming-drama-admin");
+    const u = `xff${Date.now() % 100000}`;
+    await request.post(`${BASE}/api/admin/users`, {
+      headers: { cookie: admin.cookie },
+      data: { username: u, name: "伪造头测试", password: "password-123456" },
+    });
+    for (let i = 0; i < 5; i++) {
+      const r = await request.post(`${BASE}/api/auth/login`, {
+        headers: { "x-forwarded-for": `203.0.113.${i + 10}` },
+        data: { username: u, password: "wrong-password" },
+      });
+      expect(r.status()).toBe(401);
+    }
+    const locked = await request.post(`${BASE}/api/auth/login`, {
+      headers: { "x-forwarded-for": "198.51.100.99" },
+      data: { username: u, password: "password-123456" },
+    });
+    expect(locked.status()).toBe(429);
+    expect((await locked.json()).error).toBe("LOCKED");
+  });
+});

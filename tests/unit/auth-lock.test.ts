@@ -91,4 +91,26 @@ describe("登录限速与锁定（design.md §5.1）", () => {
     expect(gate.allowed).toBe(false);
     expect(gate.reason).toBe("rate_limited");
   });
+
+  it("超过容量上限时优先清理过期条目并按 LRU/插入序淘汰最旧键", () => {
+    let now = 10_000;
+    const t = new LoginThrottle(() => now, { maxEntries: 3 });
+    t.recordFailure("old-expired");
+    now += FAIL_WINDOW_MS + 1000; // old-expired 已过期
+    t.recordFailure("active-1");
+    t.recordFailure("active-2");
+    expect(t.size).toBe(3);
+
+    // 插入第 4 个键应先淘汰已过期的 old-expired，保留 active-1 与 active-2
+    t.recordFailure("active-3");
+    expect(t.size).toBe(3);
+    expect(t.peek("old-expired")).toBeUndefined();
+    expect(t.peek("active-1")).toBeDefined();
+
+    // 全部仍活跃时淘汰最旧键 active-1
+    t.recordFailure("active-4");
+    expect(t.size).toBe(3);
+    expect(t.peek("active-1")).toBeUndefined();
+    expect(t.peek("active-4")).toBeDefined();
+  });
 });

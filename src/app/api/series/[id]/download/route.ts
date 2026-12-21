@@ -4,7 +4,7 @@ import { jsonError, withAuth } from "@/lib/api";
 import { getAdapterFromQuery, isFixedMode } from "@/lib/source";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
 import { createTicket } from "@/lib/media-ticket";
-import { getDb } from "@/lib/db/client";
+import { getDb, getSqlite } from "@/lib/db/client";
 import { downloadHistory, playerPrefs } from "@/lib/db/schema";
 import { eq } from "drizzle-orm";
 import { renderFileName } from "@/lib/filename";
@@ -71,35 +71,37 @@ export const POST = withAuth<{ id: string }>(async ({ req, params, session }) =>
   );
 
   const items = [];
+  const historyRows: (typeof downloadHistory.$inferInsert)[] = [];
   const now = Date.now();
   for (const l of links) {
     let finalUrl = l.url;
     let ok = l.ok;
     let reason = l.reason;
+    let finalBackupUrl = l.backupUrl;
     if (ok && finalUrl && !isFixedMode()) {
       const guard = await assertPublicHttpUrl(finalUrl);
       if (!guard.ok) {
         ok = false;
         reason = `媒体地址校验未通过：${guard.reason}`;
         finalUrl = "";
+        finalBackupUrl = undefined;
+      } else if (finalBackupUrl && !(await assertPublicHttpUrl(finalBackupUrl)).ok) {
+        finalBackupUrl = undefined;
       }
     }
-    getDb()
-      .insert(downloadHistory)
-      .values({
-        userId: session.user.id,
-        seriesId: params.id,
-        source: adapter.id,
-        seriesTitle: title,
-        cover: detail.summary.cover,
-        ep: l.ep,
-        quality,
-        fileName: l.fileName,
-        status: ok ? "started" : "failed",
-        reason: reason ?? null,
-        createdAt: now,
-      })
-      .run();
+    historyRows.push({
+      userId: session.user.id,
+      seriesId: params.id,
+      source: adapter.id,
+      seriesTitle: title,
+      cover: detail.summary.cover,
+      ep: l.ep,
+      quality,
+      fileName: l.fileName,
+      status: ok ? "started" : "failed",
+      reason: reason ?? null,
+      createdAt: now,
+    });
     items.push({
       ep: l.ep,
       url: finalUrl,
@@ -109,11 +111,30 @@ export const POST = withAuth<{ id: string }>(async ({ req, params, session }) =>
       // 加密档把密钥一起交给浏览器，由浏览器解密后再保存（行为规格 §13.5）
       ...(ok && l.encrypted ? { encrypted: true } : {}),
       ...(ok && l.key ? { key: l.key } : {}),
-      ...(ok && l.backupUrl ? { backupUrl: l.backupUrl } : {}),
+      ...(ok && finalBackupUrl ? { backupUrl: finalBackupUrl } : {}),
       ticket: ok && finalUrl
         ? createTicket({ url: finalUrl, userId: session.user.id, kind: "download" })
         : null,
     });
   }
+  const db = getDb();
+  const sqlite = getSqlite();
+  sqlite.transaction(() => {
+    for (const row of historyRows) {
+      db.insert(downloadHistory).values(row).run();
+    }
+    sqlite
+      .prepare(
+        `DELETE FROM download_history
+          WHERE user_id = ?
+            AND id NOT IN (
+              SELECT id FROM download_history
+               WHERE user_id = ?
+               ORDER BY created_at DESC, id DESC
+               LIMIT 1000
+            )`,
+      )
+      .run(session.user.id, session.user.id);
+  })();
   return NextResponse.json({ items });
 });

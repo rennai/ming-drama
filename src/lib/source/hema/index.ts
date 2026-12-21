@@ -91,15 +91,16 @@ function norm(d: HmItem | undefined): SeriesSummary | null {
   const title = d?.bookName ?? "";
   if (!d || !id || !title) return null;
   const total = d.totalChapterNum ?? 0;
+  const serial = /连载|更新/.test(d.statusDesc ?? "");
   return {
     id,
     source: "hema",
     title,
     cover: d.coverWap ?? "",
     tags: (d.bookTypeThree ?? []).map((t) => t.name ?? "").filter(Boolean).slice(0, 4),
-    status: /连载|更新/.test(d.statusDesc ?? "") ? "serial" : "fin",
+    status: serial ? "serial" : "fin",
     updatedEps: total,
-    totalEps: total,
+    totalEps: serial ? 0 : total,
     heat: d.followCount ?? "",
   };
 }
@@ -110,9 +111,6 @@ class HemaAdapter implements SourceAdapter {
   id = "hema";
   label = "河马";
   site = HOST;
-  available(): boolean {
-    return true;
-  }
   categories(): string[] {
     return CATEGORIES.map(([name]) => name);
   }
@@ -155,7 +153,7 @@ class HemaAdapter implements SourceAdapter {
     return { source: this.id, sourceLabel: this.label, items, hasMore: false };
   }
   async detail(id: string): Promise<SeriesDetail> {
-    const pp = await pageProps(`/drama/${id}`);
+    const pp = await pageProps(`/drama/${encodeURIComponent(id)}`);
     const info = (pp.bookInfoVo ?? undefined) as HmItem | undefined;
     const summary = norm(info);
     if (!summary || !info) throw new Error("HEMA_NOT_FOUND");
@@ -176,12 +174,9 @@ class HemaAdapter implements SourceAdapter {
       publicData: EMPTY_PUBLIC,
     };
   }
-  async publicData(): Promise<PublicData> {
-    return EMPTY_PUBLIC;
-  }
   async playLink(id: string, ep: number, quality: string): Promise<PlayLinkResult> {
     // 每次取链重读详情页（规格：不复用免费/付费判定）
-    const pp = await pageProps(`/drama/${id}`);
+    const pp = await pageProps(`/drama/${encodeURIComponent(id)}`);
     const chapters = (pp.chapterList ?? []) as HmChapter[];
     const c = chapters.find((x) => x.chapterIndex === ep) ?? chapters[ep - 1];
     const url = c?.isCharge === "0" ? (c.chapterVideoVo?.mp4720p || c.chapterVideoVo?.mp4 || "") : "";
@@ -206,16 +201,38 @@ class HemaAdapter implements SourceAdapter {
       variants: [{ quality: "720P", codec: "h264", width: 0, height: 0, encrypted: false, url }],
     };
   }
-  async downloadLinks(id: string, eps: number[], quality: string, fileNames: string[]) {
+  async downloadLinks(id: string, eps: number[], _quality: string, fileNames: string[]) {
+    const pp = await pageProps(`/drama/${encodeURIComponent(id)}`);
+    const chapters = (pp.chapterList ?? []) as HmChapter[];
+    const byIndex = new Map<number, HmChapter>();
+    chapters.forEach((c, idx) => byIndex.set(c.chapterIndex ?? idx + 1, c));
+    const guardCache = new Map<string, { ok: boolean; reason?: string }>();
     const out = [];
     for (let i = 0; i < eps.length; i++) {
-      const link = await this.playLink(id, eps[i]!, quality);
+      const ep = eps[i]!;
+      const c = byIndex.get(ep) ?? chapters[ep - 1];
+      const url = c?.isCharge === "0" ? (c.chapterVideoVo?.mp4720p || c.chapterVideoVo?.mp4 || "") : "";
+      if (!url) {
+        out.push({
+          ep,
+          url: "",
+          fileName: fileNames[i] ?? "",
+          ok: false,
+          reason: "该集为付费内容或无可用流",
+        });
+        continue;
+      }
+      let guard = guardCache.get(url);
+      if (!guard) {
+        guard = await assertPublicHttpUrl(url);
+        guardCache.set(url, guard);
+      }
       out.push({
-        ep: eps[i]!,
-        url: link.url,
+        ep,
+        url: guard.ok ? url : "",
         fileName: fileNames[i] ?? "",
-        ok: !link.unplayable,
-        reason: link.unplayableReason,
+        ok: guard.ok,
+        reason: guard.ok ? undefined : guard.reason,
       });
     }
     return out;

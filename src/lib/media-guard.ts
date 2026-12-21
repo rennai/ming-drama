@@ -1,5 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
+import { TtlCache } from "@/lib/source/ttl-cache";
 
 /**
  * 媒体地址公网校验（SSRF 防护；migration.md §0 web-media-guard 行为重写）。
@@ -12,10 +13,53 @@ import { isIP } from "node:net";
 
 export type Resolver = (host: string) => Promise<{ address: string }[]>;
 
+const dnsCache = new TtlCache<{ address: string }[]>(45_000, 256);
+
 export const defaultResolver: Resolver = async (host) => {
   const res = await lookup(host, { all: true, verbatim: true });
   return res.map((r) => ({ address: r.address }));
 };
+
+/** 仅用于测试：清理默认 DNS 缓存 */
+export function clearDnsCacheForTests(): void {
+  dnsCache.invalidate();
+}
+
+/** 将 IPv6 字符串（含 :: 与混合 IPv4 尾部）统一展开为 8 个 16 位整数位段 */
+export function expandIpv6(ip: string): number[] | null {
+  const raw = ip.split("%", 1)[0]!.trim().toLowerCase();
+  if (!raw) return null;
+  const dbl = raw.split("::");
+  if (dbl.length > 2) return null;
+
+  const parseSide = (part: string): number[] | null => {
+    if (!part) return [];
+    const tokens = part.split(":");
+    const out: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i]!;
+      if (tok.includes(".")) {
+        if (i !== tokens.length - 1 || isIP(tok) !== 4) return null;
+        const octets = tok.split(".").map(Number);
+        out.push((octets[0]! << 8) | octets[1]!, (octets[2]! << 8) | octets[3]!);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(tok)) return null;
+        out.push(parseInt(tok, 16));
+      }
+    }
+    return out;
+  };
+
+  if (dbl.length === 1) {
+    const groups = parseSide(dbl[0]!);
+    return groups && groups.length === 8 ? groups : null;
+  }
+  const left = parseSide(dbl[0]!);
+  const right = parseSide(dbl[1]!);
+  if (!left || !right || left.length + right.length >= 8) return null;
+  const zeros = new Array<number>(8 - left.length - right.length).fill(0);
+  return [...left, ...zeros, ...right];
+}
 
 /** 拒绝清单（IPv4/IPv6 网段），返回 true 表示命中私网/保留地址 */
 /** Fake-IP 段（198.18.0.0/15）：VPN/TUN 模式下的占位地址 */
@@ -46,19 +90,16 @@ export function isForbiddenIp(ip: string): boolean {
     return false;
   }
   if (isIP(ip) === 6) {
-    const v = ip.toLowerCase();
-    if (v === "::" || v === "::1") return true;
-    if (v.startsWith("::ffff:127.")) return true; // IPv4 映射 loopback
-    if (/^fe[89ab]/.test(v)) return true; // 链路本地 fe80::/10
-    if (v.startsWith("fc") || v.startsWith("fd")) return true; // ULA fc00::/7
-    if (v.startsWith("ff")) return true; // 组播
-    // 仅允许 2000::/3 全局单播（行为规格 §9），并排除 Teredo/6to4/文档段
-    const first = parseInt(v.split(":", 1)[0] ?? "", 16);
-    if (!(first >= 0x2000 && first <= 0x3fff)) return true;
-    if (v.startsWith("2001:db8")) return true; // 文档段 2001:db8::/32
-    if (v.startsWith("2002:")) return true; // 6to4 2002::/16
-    if (v.startsWith("2001::") || v.startsWith("2001:0:") || v.startsWith("2001:0000"))
-      return true; // Teredo 2001::/32
+    const g = expandIpv6(ip);
+    if (!g) return true;
+    const g0 = g[0]!;
+    const g1 = g[1]!;
+    // 仅允许 2000::/3 全局单播（同步拦截 ::/::1/::ffff:0:0/96/fe80::/10/fc00::/7/ff00::/8 等）
+    if ((g0 & 0xe000) !== 0x2000) return true;
+    // 排除文档段 2001:0db8::/32、Teredo 2001:0000::/32 与 6to4 2002::/16
+    if (g0 === 0x2001 && g1 === 0x0db8) return true;
+    if (g0 === 0x2001 && g1 === 0x0000) return true;
+    if (g0 === 0x2002) return true;
     return false;
   }
   return true; // 非法地址一律拒绝
@@ -100,10 +141,13 @@ export async function assertPublicHttpUrl(
       return { ok: false, reason: "目标是内网主机名" };
     }
   }
-  const resolver = opts.resolver ?? defaultResolver;
   let addrs: { address: string }[];
   try {
-    addrs = await resolver(host);
+    addrs = opts.resolver
+      ? await opts.resolver(host)
+      : await dnsCache.get(host, () => defaultResolver(host), {
+          shouldCache: (list) => list.length > 0,
+        });
   } catch {
     return { ok: false, reason: "DNS 解析失败" };
   }

@@ -6,7 +6,6 @@ import {
   type DownloadItem,
   type FilterOption,
   type PlayLinkResult,
-  type PublicData,
   type QualityVariant,
   type SearchGroup,
   type SeriesDetail,
@@ -15,7 +14,6 @@ import {
 import * as catalogMod from "./catalog";
 import { searchWeb, HongguoSearchError } from "./search";
 import {
-  fetchPublicDetails,
   fetchRelatedDramas,
   fetchReleaseDate,
   fetchSeriesDetail,
@@ -26,6 +24,7 @@ import {
 import { parseSeasonInfo, rankSequelCandidates } from "../sequel";
 import { SDK_BATCH, getSdkClient, type SdkVideo } from "./sdk-client";
 import { parseSdkModel } from "./sdk-model";
+import { shapePlayLink } from "@/lib/play-link";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
 import { WEB_ORIGIN, TtlCache } from "./web-base";
 
@@ -97,9 +96,6 @@ class HongguoAdapter implements SourceAdapter {
   id = "hongguo";
   label = "红果";
   site = WEB_ORIGIN;
-  available(): boolean {
-    return true;
-  }
   channels(): ChannelDef[] {
     return HONGGUO_CHANNELS;
   }
@@ -175,9 +171,6 @@ class HongguoAdapter implements SourceAdapter {
    */
   prefetchPlay(id: string): void {
     void this.episodeIdsOf(id).catch(() => {});
-  }
-  async publicData(id: string): Promise<PublicData> {
-    return fetchPublicDetails(id);
   }
   async playLink(
     id: string,
@@ -373,7 +366,12 @@ class HongguoAdapter implements SourceAdapter {
     for (const variant of parsed) {
       if (!isPlayableVariant(variant)) continue;
       if (!(await assertPublicHttpUrl(variant.url)).ok) continue;
-      playable.push(variant);
+      if (variant.backupUrl && !(await assertPublicHttpUrl(variant.backupUrl)).ok) {
+        const { backupUrl: _drop, ...clean } = variant;
+        playable.push(clean);
+      } else {
+        playable.push(variant);
+      }
     }
     if (playable.length) return { variants: playable, failure: null, bytevc2Only: false };
     // 只有 ByteVC2 档时记下来：后面的线路也拿不到的话，用它作为失败原因
@@ -424,17 +422,37 @@ class HongguoAdapter implements SourceAdapter {
       }
       const { link, lineDown } = await this.resolveLink(id, ep, quality, batched.has(ep), false, batchSdkFailure);
       downStreak = lineDown ? downStreak + 1 : 0;
-      // 加密档把密钥一起交给浏览器，由浏览器解密后再保存（行为规格 §13.5）
-      const chosen = link.unplayable ? undefined : link.variants.find((v) => v.url === link.url);
+      if (link.unplayable) {
+        out.push({
+          ep,
+          url: "",
+          fileName,
+          ok: false,
+          reason: link.unplayableReason,
+        });
+        continue;
+      }
+      // 按用户选定清晰度选档（720P/540P/1080P/auto），并带加密流密钥交给浏览器解密
+      const shaped = shapePlayLink(link, quality);
+      if (!shaped.ok) {
+        out.push({
+          ep,
+          url: "",
+          fileName,
+          ok: false,
+          reason: shaped.reason,
+        });
+        continue;
+      }
       out.push({
         ep,
-        url: link.unplayable ? "" : link.url,
+        url: shaped.body.url,
         fileName,
-        ok: !link.unplayable,
-        reason: link.unplayable ? link.unplayableReason : undefined,
-        ...(chosen?.encrypted ? { encrypted: true } : {}),
-        ...(chosen?.key ? { key: chosen.key } : {}),
-        ...(chosen?.backupUrl ? { backupUrl: chosen.backupUrl } : {}),
+        ok: true,
+        reason: undefined,
+        ...(shaped.body.encrypted ? { encrypted: true } : {}),
+        ...(shaped.body.key ? { key: shaped.body.key } : {}),
+        ...(shaped.body.backupUrl ? { backupUrl: shaped.body.backupUrl } : {}),
       });
     }
     return out;

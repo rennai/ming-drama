@@ -243,3 +243,34 @@ describe("库的加载地址与缓存", () => {
     expect(FakePlayer.last.options.wasmBaseUrl).toBe("http://site.test/software/avplayer");
   });
 });
+
+describe("切集竞态防护", () => {
+  it("加载中途 signal.abort() 后不覆写共享 <video>.srcObject、不触发 events.ready", async () => {
+    const controller = new AbortController();
+    const otherStream = new MediaStream();
+    video.srcObject = otherStream;
+
+    let releaseLoad!: () => void;
+    const gate = new Promise<void>((r) => (releaseLoad = r));
+    const slowLoad: LoadSoftLibrary = async () => {
+      await gate;
+      return { default: FakePlayer };
+    };
+
+    const p = startSoftPlayer({ ...setup(), signal: controller.signal }, slowLoad);
+    controller.abort();
+    releaseLoad();
+
+    await expect(p).rejects.toMatchObject({ name: "AbortError" });
+    expect(video.srcObject).toBe(otherStream);
+    expect(events.ready).not.toHaveBeenCalled();
+  });
+
+  it("destroy() 当 video.srcObject 已被替换为新流时不误清空", async () => {
+    const controls = await startSoftPlayer(setup(), loadFake);
+    const newerStream = new MediaStream();
+    video.srcObject = newerStream;
+    controls.destroy?.();
+    expect(video.srcObject).toBe(newerStream);
+  });
+});

@@ -6,6 +6,7 @@ vi.mock("@/lib/media-guard", () => ({ assertPublicHttpUrl: vi.fn(async () => ({ 
 import { adapter as hema } from "@/lib/source/hema";
 import { adapter as xifan } from "@/lib/source/xifan";
 import { adapter as overseas, extractNextData } from "@/lib/source/overseas";
+import { makeAdapter as makeAppleCms, parseVodPlayUrl } from "@/lib/source/applecms";
 
 /**
  * 西饭、河马取数（行为规格 docs/source-spec.md §10.1、§10.2；2026-11-24 上游结构）。
@@ -323,5 +324,104 @@ describe("海外源（ReelShort）", () => {
     const r = await overseas.playLink("bk1", 2, "auto", "u1");
     expect(lastUrl()).toContain("/episodes/episode-2-x-bk1-9002?play_time=1");
     expect(r.url).toBe("https://cdn.example/ep2.mp4");
+  });
+
+  it("detail 缺少 bookInfo.bookId 时抛出 RS_NOT_FOUND", async () => {
+    fetchMock.mockImplementation(async () =>
+      new Response('<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{}}}</script></html>'),
+    );
+    await expect(overseas.detail("missing")).rejects.toThrow("RS_NOT_FOUND");
+  });
+});
+
+describe("多源细节回归（AppleCMS 多源/连载集数）", () => {
+  it("parseVodPlayUrl 优先含 .mp4 的源组且 URL 含 $ 不截断", async () => {
+    const raw =
+      "第1集$https://hls.example/1.m3u8$$$第1集$https://cdn.example/ep1$sig=1.mp4#第2集$https://cdn.example/ep2.mp4";
+    expect(parseVodPlayUrl(raw)).toEqual([
+      { name: "第1集", url: "https://cdn.example/ep1$sig=1.mp4" },
+      { name: "第2集", url: "https://cdn.example/ep2.mp4" },
+    ]);
+
+    const cms = makeAppleCms({ id: "c1", name: "测试源", api: "https://cms.example/api.php", enabled: true });
+    fetchMock.mockImplementation(async () =>
+      json({
+        list: [{ vod_id: 99, vod_name: "测试剧", vod_pic: "", vod_play_url: raw }],
+      }),
+    );
+    const link = await cms.playLink("99", 1, "auto", "u1");
+    expect(link.url).toBe("https://cdn.example/ep1$sig=1.mp4");
+  });
+
+  it("西饭与河马连载剧 totalEps 为 0，避免被误标已完结", async () => {
+    fetchMock.mockImplementationOnce(async () =>
+      json({ ret: 0, result: xfDrama({ updateStatus: "updating", total: 20 }) }),
+    );
+    const xfDetail = await xifan.detail("huabo:ep1");
+    expect(xfDetail.summary.status).toBe("serial");
+    expect(xfDetail.summary.totalEps).toBe(0);
+    expect(xfDetail.summary.updatedEps).toBe(20);
+
+    fetchMock.mockImplementationOnce(async () =>
+      hemaPage({ bookInfoVo: hmItem({ statusDesc: "连载中", totalChapterNum: 15 }), chapterList: [] }),
+    );
+    const hmDetail = await hema.detail("41000000001");
+    expect(hmDetail.summary.status).toBe("serial");
+    expect(hmDetail.summary.totalEps).toBe(0);
+    expect(hmDetail.summary.updatedEps).toBe(15);
+  });
+
+  it("西饭、河马、AppleCMS downloadLinks 批量 5 集均只发 1 次上游详情请求", async () => {
+    const eps = [1, 2, 3, 4, 5];
+    const names = eps.map((e) => `ep${e}.mp4`);
+
+    fetchMock.mockImplementation(async () =>
+      json({
+        ret: 0,
+        result: xfDrama({
+          episodeList: eps.map((index) => ({
+            index,
+            unlock: true,
+            playUrl: `https://video.example/xf/${index}.mp4`,
+          })),
+        }),
+      }),
+    );
+    const xfRes = await xifan.downloadLinks("huabo:ep1", eps, "auto", names);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(xfRes.every((it) => it.ok)).toBe(true);
+
+    fetchMock.mockClear();
+    fetchMock.mockImplementation(async () =>
+      hemaPage({
+        bookInfoVo: hmItem(),
+        chapterList: eps.map((chapterIndex) => ({
+          chapterIndex,
+          isCharge: "0",
+          chapterVideoVo: { mp4720p: `https://video.example/hm/${chapterIndex}.mp4` },
+        })),
+      }),
+    );
+    const hmRes = await hema.downloadLinks("41000000001", eps, "auto", names);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(hmRes.every((it) => it.ok)).toBe(true);
+
+    fetchMock.mockClear();
+    const cms = makeAppleCms({ id: "c1", name: "测试源", api: "https://cms.example/api.php", enabled: true });
+    fetchMock.mockImplementation(async () =>
+      json({
+        list: [
+          {
+            vod_id: 1,
+            vod_name: "剧",
+            vod_pic: "",
+            vod_play_url: eps.map((e) => `第${e}集$https://video.example/cms/${e}.mp4`).join("#"),
+          },
+        ],
+      }),
+    );
+    const cmsRes = await cms.downloadLinks("1", eps, "auto", names);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(cmsRes.every((it) => it.ok)).toBe(true);
   });
 });

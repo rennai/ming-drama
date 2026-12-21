@@ -3,6 +3,7 @@ import { z } from "zod";
 import { jsonError, withAuth } from "@/lib/api";
 import { getConfig, setConfig } from "@/lib/config";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
+import { readResponseBytesWithLimit, safePublicFetch } from "@/lib/safe-fetch";
 import { invalidateAdapters } from "@/lib/source";
 
 /** 自定义源（苹果 CMS）增删改/测试/启停（design.md §5.11，仅超管） */
@@ -66,9 +67,11 @@ export const GET = withAuth(
     if (!guard.ok) return jsonError("URL_REJECTED", guard.reason ?? "校验未通过", 400);
     try {
       const sep = api.includes("?") ? "&" : "?";
-      const res = await fetch(`${api}${sep}ac=list&pg=1`, { signal: AbortSignal.timeout(8000) });
+      const signal = AbortSignal.timeout(8000);
+      const res = await safePublicFetch(`${api}${sep}ac=list&pg=1`, { signal, maxRedirects: 5 });
       if (!res.ok) return NextResponse.json({ ok: false, message: `HTTP ${res.status}` });
-      const data = (await res.json()) as { list?: unknown[] };
+      const buf = await readResponseBytesWithLimit(res, 4 * 1024 * 1024, signal);
+      const data = JSON.parse(buf.toString("utf8")) as { list?: unknown[] };
       return NextResponse.json({ ok: true, count: data.list?.length ?? 0 });
     } catch (e) {
       return NextResponse.json({

@@ -391,18 +391,37 @@ export async function fetchReleaseDate(seriesId: string): Promise<string | null>
   return detail.firstPublicDate;
 }
 
-/** 详情聚合 */
+/** 详情聚合（播放页分集与详情页互动数据并行请求，省一次串行 RTT） */
 export async function fetchSeriesDetail(seriesId: string): Promise<SeriesDetail> {
-  const { episodes, detail } = await fetchEpisodeList(seriesId);
-  const [publicData, heat] = await Promise.all([
-    fetchPublicDetails(seriesId).catch(() => ({
-      score: null,
-      scoreCount: "",
-      likes: "",
-      firstPublicDate: detail.firstPublicDate,
-    }) as PublicData),
-    fetchHeatText(seriesId).catch(() => ""),
+  const [{ episodes, detail }, detailPageRes] = await Promise.all([
+    fetchEpisodeList(seriesId),
+    detailPage(seriesId).catch(() => null),
   ]);
+  let publicData: PublicData = {
+    score: null,
+    scoreCount: "",
+    likes: "",
+    firstPublicDate: detail.firstPublicDate,
+  };
+  let heat = "";
+  if (detailPageRes) {
+    const s = detailPageRes.seriesSocialInfo ?? {};
+    let score: number | null = null;
+    if (s.rating !== undefined && s.rating !== "") {
+      const n = Number(s.rating);
+      if (Number.isFinite(n) && n > 0) score = n;
+    }
+    publicData = {
+      score,
+      scoreCount: String(s.rating_count ?? ""),
+      likes: String(s.series_like_count ?? ""),
+      firstPublicDate:
+        firstVisibleDate(
+          (detailPageRes.seriesDetail as { first_visible_time?: number | string } | undefined)?.first_visible_time,
+        ) ?? detail.firstPublicDate,
+    };
+    heat = s.hot_score_data?.text ?? "";
+  }
   const summary: SeriesSummary = {
     id: detail.id,
     source: "hongguo",

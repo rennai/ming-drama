@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { assertPublicHttpUrl } from "@/lib/media-guard";
+import { readResponseBytesWithLimit } from "@/lib/safe-fetch";
 import { upstreamFetch } from "@/lib/upstream-proxy";
 
 /** 官网请求公共档案（行为规格 docs/source-spec.md §1） */
@@ -33,9 +34,8 @@ export async function webGet(url: string, opts: FetchOpts = {}): Promise<string>
       },
     });
     if (!res.ok) throw new Error(`WEB_HTTP_${res.status}`);
-    const buf = Buffer.from(await res.arrayBuffer());
     const cap = opts.maxBytes ?? 8 * 1024 * 1024;
-    if (buf.length > cap) throw new Error("WEB_RESPONSE_TOO_LARGE");
+    const buf = await readResponseBytesWithLimit(res, cap, controller.signal);
     return buf.toString("utf8");
   } finally {
     clearTimeout(timer);

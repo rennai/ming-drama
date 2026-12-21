@@ -89,6 +89,7 @@ export default function HistoryPage() {
       checkUpdate(false, notify).catch(() => {});
     }, 0);
     const t = setInterval(() => {
+      if (document.hidden) return;
       checkUpdate(false, notify).catch(() => {});
     }, 5 * 60_000);
     return () => {
@@ -230,7 +231,7 @@ export default function HistoryPage() {
                       className="btn sm"
                       onClick={() =>
                         api
-                          .post("/api/history/check-update", { seriesIds: [h.seriesId] })
+                          .post("/api/history/check-update", { seriesIds: [h.seriesId], source: h.source })
                           .then(() => load())
                           .then(() => toast(`已检测：${h.title}`))
                           .catch(() => toast("检测失败"))
@@ -244,6 +245,7 @@ export default function HistoryPage() {
                         api
                           .post("/api/history/group", {
                             seriesId: h.seriesId,
+                            source: h.source,
                             action: "confirm",
                             groupKey: normalizeGroupKey(h.title, h.seriesId),
                           })
@@ -258,7 +260,11 @@ export default function HistoryPage() {
                       className="btn sm"
                       onClick={() =>
                         api
-                          .post("/api/history/group", { seriesId: h.seriesId, action: "independent" })
+                          .post("/api/history/group", {
+                            seriesId: h.seriesId,
+                            source: h.source,
+                            action: "independent",
+                          })
                           .then(load)
                           .then(() => toast("已独立显示"))
                           .catch(() => toast("操作失败"))
@@ -271,7 +277,11 @@ export default function HistoryPage() {
                         className="btn ghost sm"
                         onClick={() =>
                           api
-                            .post("/api/history/group", { seriesId: h.seriesId, action: "auto" })
+                            .post("/api/history/group", {
+                              seriesId: h.seriesId,
+                              source: h.source,
+                              action: "auto",
+                            })
                             .then(load)
                             .then(() => toast("已恢复自动分组"))
                             .catch(() => toast("操作失败"))

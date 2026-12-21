@@ -1,4 +1,5 @@
 import { getConfigSnapshot } from "../config";
+import { isFixedData } from "../env";
 import type { SourceAdapter } from "./adapter";
 import type { CatalogResult, ChannelDef } from "./types";
 import { TtlCache } from "./ttl-cache";
@@ -34,13 +35,10 @@ function getCatalogCache(): TtlCache<CatalogResult> {
   return g.__mingdramaCatalogCache;
 }
 
-export function isFixedMode(): boolean {
-  const v = process.env.MINGDRAMA_FIXED_DATA;
-  return v === "1" || v === "true";
-}
+export { isFixedData as isFixedMode };
 
 function buildAdapters(): SourceAdapter[] {
-  if (isFixedMode()) return [new FixedDataAdapter()];
+  if (isFixedData()) return [new FixedDataAdapter()];
   const cfg = getConfigSnapshot();
   const list: SourceAdapter[] = [hongguoAdapter];
   if (cfg.builtinSources.xifan) list.push(xifanAdapter);
@@ -82,7 +80,7 @@ export async function getCatalogCached(
   adapter: SourceAdapter,
   opts: { category: string; genre?: string; page: number; sort: "hot" | "new" },
 ): Promise<CatalogResult> {
-  if (isFixedMode()) return adapter.catalog(opts);
+  if (isFixedData()) return adapter.catalog(opts);
   const key = `${adapter.id}|${opts.category}|${opts.genre ?? ""}|${opts.sort}|${opts.page}`;
   return getCatalogCache().get(key, () => adapter.catalog(opts), {
     shouldCache: (r) => r.items.length > 0 && !r.failed,

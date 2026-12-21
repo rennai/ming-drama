@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// 取链前的公网校验要做域名解析，测试里直接放行
-vi.mock("@/lib/media-guard", () => ({ assertPublicHttpUrl: vi.fn(async () => ({ ok: true })) }));
+const { assertPublicHttpUrlMock } = vi.hoisted(() => ({
+  assertPublicHttpUrlMock: vi.fn(async (_url: string) => ({ ok: true })),
+}));
+
+// 取链前的公网校验要做域名解析，测试里默认放行（特定用例可覆盖）
+vi.mock("@/lib/media-guard", () => ({ assertPublicHttpUrl: assertPublicHttpUrlMock }));
 
 // 可选外部签名服务线路按桩处理（本测只钉取链链路的走向，不测外部实现）
 vi.mock("@/lib/source/hongguo/sdk-client", () => ({
@@ -11,7 +15,7 @@ vi.mock("@/lib/source/hongguo/sdk-client", () => ({
 
 import { adapter } from "@/lib/source/hongguo";
 import { getSdkClient, type SdkClient, type SdkVideo } from "@/lib/source/hongguo/sdk-client";
-import { fetchEpisodeList, fetchWebPlayUrl } from "@/lib/source/hongguo/series";
+import { fetchEpisodeList, fetchSeriesDetail, fetchWebPlayUrl } from "@/lib/source/hongguo/series";
 
 /**
  * 红果分集锁定判定与取链走向（行为规格 docs/source-spec.md §5、§6.1-兜底、§12；decisions #46、#47、#73）。
@@ -135,6 +139,8 @@ beforeEach(() => {
   pageShape = "numeric";
   seoModes.clear();
   seriesOverrides.clear();
+  assertPublicHttpUrlMock.mockReset();
+  assertPublicHttpUrlMock.mockImplementation(async () => ({ ok: true }));
   vi.mocked(getSdkClient).mockReset();
   vi.mocked(getSdkClient).mockImplementation(() => sdk);
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -637,5 +643,83 @@ describe("滑动窗口预取、官网风控降级与瞬态失败不缓存", () =
     const refreshed = await adapter.playLink("77000099", 1, "auto", "u1", { refresh: true });
     expect(refreshed.url).toBe(SDK_URL);
     expect(sdk!.resolveMany).toHaveBeenCalled();
+  });
+
+  it("downloadLinks 指定 720P 时实际下发 720P 档位而非恒定 1080P，且非法 backupUrl 被剥离", async () => {
+    const url720 = "https://v95-reading-video.qznovelvod.com/sdk/720.mp4";
+    sdk = fakeSdk({
+      videos: [
+        {
+          video: VIDS[5]!,
+          model: {
+            video_list: [
+              {
+                main_url: SDK_URL,
+                backup_url_1: "http://127.0.0.1/evil.mp4",
+                video_meta: { definition: "1080p", codec_type: "h264", vwidth: 1080, vheight: 1920 },
+                encrypt_info: { encrypt: true },
+              },
+              {
+                main_url: url720,
+                backup_url_1: "http://10.0.0.1/evil-backup.mp4",
+                video_meta: { definition: "720p", codec_type: "h264", vwidth: 720, vheight: 1280 },
+                encrypt_info: { encrypt: true },
+              },
+            ],
+          },
+          contentKeys: [KEY, "0123456789abcdef0123456789abcdef"],
+        },
+      ],
+    });
+    assertPublicHttpUrlMock.mockImplementation(async (u: string) => ({
+      ok: !u.includes("127.0.0.1") && !u.includes("10.0.0.1"),
+    }));
+
+    const items = await adapter.downloadLinks("77000100", [6], "720P", ["第6集.mp4"]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      ep: 6,
+      ok: true,
+      url: url720,
+      encrypted: true,
+      key: "0123456789abcdef0123456789abcdef",
+    });
+    expect(items[0]!.backupUrl).toBeUndefined();
+  });
+
+  it("fetchSeriesDetail 并行发起 /player/ 与 /detail 请求（不串行阻塞）", async () => {
+    let releasePlayer!: () => void;
+    const playerGate = new Promise<void>((resolve) => (releasePlayer = resolve));
+    const seenPaths: string[] = [];
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const u = new URL(String(input));
+      seenPaths.push(u.pathname);
+      if (u.pathname.startsWith("/player/")) {
+        await playerGate;
+        return playerPage("77000101");
+      }
+      if (u.pathname === "/detail") {
+        return new Response(
+          `<script>window._ROUTER_DATA=${JSON.stringify({
+            loaderData: {
+              "detail_(77000101)/page": {
+                seriesSocialInfo: { rating: "8.9", rating_count: "100", series_like_count: "200", hot_score_data: { text: "9.5万" } },
+                seriesDetail: { series_id: "77000101" },
+              },
+            },
+          })};</script>`,
+        );
+      }
+      throw new Error(`unexpected ${input}`);
+    });
+
+    const p = fetchSeriesDetail("77000101");
+    await vi.waitFor(() => expect(seenPaths).toContain("/detail"));
+    expect(seenPaths).toContain("/player/77000101");
+    releasePlayer();
+    const detail = await p;
+    expect(detail.publicData.score).toBe(8.9);
+    expect(detail.summary.heat).toBe("9.5万");
   });
 });

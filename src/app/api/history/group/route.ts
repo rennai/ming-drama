@@ -7,6 +7,7 @@ import { and, eq } from "drizzle-orm";
 
 const bodySchema = z.object({
   seriesId: z.string().min(1),
+  source: z.string().optional(),
   action: z.enum(["confirm", "independent", "auto"]),
   groupKey: z.string().optional(),
 });
@@ -21,16 +22,21 @@ export const POST = withAuth(async ({ req, session }) => {
   }
   const parsed = bodySchema.safeParse(raw);
   if (!parsed.success) return jsonError("INVALID_PARAMS", "参数不合法", 400);
-  const { seriesId, action, groupKey } = parsed.data;
+  const { seriesId, source, action, groupKey } = parsed.data;
+  const where = source
+    ? and(
+        eq(watchHistory.userId, session.user.id),
+        eq(watchHistory.seriesId, seriesId),
+        eq(watchHistory.source, source),
+      )
+    : and(eq(watchHistory.userId, session.user.id), eq(watchHistory.seriesId, seriesId));
   getDb()
     .update(watchHistory)
     .set({
       groupState: action,
       groupKey: action === "confirm" ? (groupKey ?? seriesId) : null,
     })
-    .where(
-      and(eq(watchHistory.userId, session.user.id), eq(watchHistory.seriesId, seriesId)),
-    )
+    .where(where)
     .run();
   return NextResponse.json({ ok: true });
 });

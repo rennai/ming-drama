@@ -55,6 +55,6 @@ export default function proxy(req: NextRequest) {
 export const config = {
   // 跳过静态资源与应用图标；清单文件在代码内放行（便于测试枚举）
   matcher: [
-    "/((?!_next/static|_next/image|favicon\\.ico|\\.png$|\\.svg$|\\.jpg$|\\.jpeg$|\\.webp$|\\.ico$).*)",
+    "/((?!_next/static|_next/image|favicon\\.ico$|.*\\.(?:png|svg|jpg|jpeg|webp|ico)$).*)",
   ],
 };

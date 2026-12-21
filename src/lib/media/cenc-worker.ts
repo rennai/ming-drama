@@ -111,6 +111,49 @@ function aesCtr64(aesKey, counter, data) {
 }
 var cachedKey = null;
 var cachedAesKey = null;
+function aesCtr64InPlace(aesKey, counters, counterOffset, buf, dataOffset, len) {
+  if (len === 0) return;
+  var rk = aesKey.rk, rounds = aesKey.rounds;
+  var tb = getTables();
+  var te0 = tb.te0, te1 = tb.te1, te2 = tb.te2, te3 = tb.te3;
+  var c0 = ((counters[counterOffset] << 24) | (counters[counterOffset + 1] << 16) | (counters[counterOffset + 2] << 8) | counters[counterOffset + 3]) >>> 0;
+  var c1 = ((counters[counterOffset + 4] << 24) | (counters[counterOffset + 5] << 16) | (counters[counterOffset + 6] << 8) | counters[counterOffset + 7]) >>> 0;
+  var c2 = ((counters[counterOffset + 8] << 24) | (counters[counterOffset + 9] << 16) | (counters[counterOffset + 10] << 8) | counters[counterOffset + 11]) >>> 0;
+  var c3 = ((counters[counterOffset + 12] << 24) | (counters[counterOffset + 13] << 16) | (counters[counterOffset + 14] << 8) | counters[counterOffset + 15]) >>> 0;
+  var ks = new Uint8Array(16);
+  for (var offset = 0; offset < len; offset += 16) {
+    var s0 = (c0 ^ rk[0]) >>> 0, s1 = (c1 ^ rk[1]) >>> 0, s2 = (c2 ^ rk[2]) >>> 0, s3 = (c3 ^ rk[3]) >>> 0;
+    var k = 4;
+    for (var r = 1; r < rounds; r++) {
+      var t0 = te0[(s0 >>> 24) & 0xff] ^ te1[(s1 >>> 16) & 0xff] ^ te2[(s2 >>> 8) & 0xff] ^ te3[s3 & 0xff] ^ rk[k];
+      var t1 = te0[(s1 >>> 24) & 0xff] ^ te1[(s2 >>> 16) & 0xff] ^ te2[(s3 >>> 8) & 0xff] ^ te3[s0 & 0xff] ^ rk[k + 1];
+      var t2 = te0[(s2 >>> 24) & 0xff] ^ te1[(s3 >>> 16) & 0xff] ^ te2[(s0 >>> 8) & 0xff] ^ te3[s1 & 0xff] ^ rk[k + 2];
+      var t3 = te0[(s3 >>> 24) & 0xff] ^ te1[(s0 >>> 16) & 0xff] ^ te2[(s1 >>> 8) & 0xff] ^ te3[s2 & 0xff] ^ rk[k + 3];
+      s0 = t0 >>> 0; s1 = t1 >>> 0; s2 = t2 >>> 0; s3 = t3 >>> 0;
+      k += 4;
+    }
+    var o0 = ((SBOX[(s0 >>> 24) & 0xff] << 24) | (SBOX[(s1 >>> 16) & 0xff] << 16) | (SBOX[(s2 >>> 8) & 0xff] << 8) | SBOX[s3 & 0xff]) ^ rk[k];
+    var o1 = ((SBOX[(s1 >>> 24) & 0xff] << 24) | (SBOX[(s2 >>> 16) & 0xff] << 16) | (SBOX[(s3 >>> 8) & 0xff] << 8) | SBOX[s0 & 0xff]) ^ rk[k + 1];
+    var o2 = ((SBOX[(s2 >>> 24) & 0xff] << 24) | (SBOX[(s3 >>> 16) & 0xff] << 16) | (SBOX[(s0 >>> 8) & 0xff] << 8) | SBOX[s1 & 0xff]) ^ rk[k + 2];
+    var o3 = ((SBOX[(s3 >>> 24) & 0xff] << 24) | (SBOX[(s0 >>> 16) & 0xff] << 16) | (SBOX[(s1 >>> 8) & 0xff] << 8) | SBOX[s2 & 0xff]) ^ rk[k + 3];
+    var at = dataOffset + offset;
+    var remain = len - offset;
+    if (remain >= 16) {
+      buf[at] ^= (o0 >>> 24) & 0xff; buf[at + 1] ^= (o0 >>> 16) & 0xff; buf[at + 2] ^= (o0 >>> 8) & 0xff; buf[at + 3] ^= o0 & 0xff;
+      buf[at + 4] ^= (o1 >>> 24) & 0xff; buf[at + 5] ^= (o1 >>> 16) & 0xff; buf[at + 6] ^= (o1 >>> 8) & 0xff; buf[at + 7] ^= o1 & 0xff;
+      buf[at + 8] ^= (o2 >>> 24) & 0xff; buf[at + 9] ^= (o2 >>> 16) & 0xff; buf[at + 10] ^= (o2 >>> 8) & 0xff; buf[at + 11] ^= o2 & 0xff;
+      buf[at + 12] ^= (o3 >>> 24) & 0xff; buf[at + 13] ^= (o3 >>> 16) & 0xff; buf[at + 14] ^= (o3 >>> 8) & 0xff; buf[at + 15] ^= o3 & 0xff;
+    } else {
+      ks[0] = (o0 >>> 24) & 0xff; ks[1] = (o0 >>> 16) & 0xff; ks[2] = (o0 >>> 8) & 0xff; ks[3] = o0 & 0xff;
+      ks[4] = (o1 >>> 24) & 0xff; ks[5] = (o1 >>> 16) & 0xff; ks[6] = (o1 >>> 8) & 0xff; ks[7] = o1 & 0xff;
+      ks[8] = (o2 >>> 24) & 0xff; ks[9] = (o2 >>> 16) & 0xff; ks[10] = (o2 >>> 8) & 0xff; ks[11] = o2 & 0xff;
+      ks[12] = (o3 >>> 24) & 0xff; ks[13] = (o3 >>> 16) & 0xff; ks[14] = (o3 >>> 8) & 0xff; ks[15] = o3 & 0xff;
+      for (var n = 0; n < remain; n++) buf[at + n] ^= ks[n];
+    }
+    c3 = (c3 + 1) >>> 0;
+    if (c3 === 0) c2 = (c2 + 1) >>> 0;
+  }
+}
 self.onmessage = function (e) {
   var msg = e.data;
   try {
@@ -122,6 +165,19 @@ self.onmessage = function (e) {
       var same = true;
       for (var i = 0; i < key.length; i++) if (key[i] !== cachedKey[i]) { same = false; break; }
       if (!same) { cachedKey = new Uint8Array(key); cachedAesKey = expandAesKey(cachedKey); }
+    }
+    if (msg.batch) {
+      var counters = msg.counters;
+      var lengths = msg.lengths;
+      var buf = msg.data;
+      var pos = 0;
+      for (var idx = 0; idx < lengths.length; idx++) {
+        var segLen = lengths[idx];
+        aesCtr64InPlace(cachedAesKey, counters, idx * 16, buf, pos, segLen);
+        pos += segLen;
+      }
+      self.postMessage({ id: msg.id, out: buf.buffer }, [buf.buffer]);
+      return;
     }
     var counter = msg.counter;
     // msg.data 是主线程转移过来的 buffer 上的 Uint8Array 视图，直接解密返回（无多余拷贝）
@@ -139,10 +195,16 @@ interface PendingJob {
   reject: (cause: unknown) => void;
 }
 
-/** 常驻 Worker 句柄：decrypt 并发安全（按 id 关联回包），dispose 终止线程；alive=false 表示线程已崩溃/终止 */
+/** 常驻 Worker 句柄：decrypt / decryptBatch 并发安全（按 id 关联回包），dispose 终止线程；alive=false 表示线程已崩溃/终止 */
 export interface AesWorkerHandle {
   readonly alive: boolean;
   decrypt: (key: Uint8Array, counter: Uint8Array, data: Uint8Array) => Promise<Uint8Array<ArrayBuffer>>;
+  decryptBatch: (
+    key: Uint8Array,
+    counters: Uint8Array,
+    lengths: Uint32Array,
+    data: Uint8Array,
+  ) => Promise<Uint8Array<ArrayBuffer>>;
   dispose: () => void;
 }
 
@@ -202,6 +264,27 @@ export function createAesWorker(onCrash?: () => void): AesWorkerHandle | null {
           data.byteOffset === 0 && data.byteLength === data.buffer.byteLength;
         const payload = wholeBuffer ? data : data.slice();
         worker.postMessage({ id, key, counter, data: payload }, [payload.buffer]);
+      });
+    },
+    decryptBatch(key, counters, lengths, data) {
+      if (!alive) return Promise.reject(new Error("AES worker crashed"));
+      const id = ++seq;
+      return new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        const payload =
+          data.byteOffset === 0 && data.byteLength === data.buffer.byteLength ? data : data.slice();
+        const cPayload =
+          counters.byteOffset === 0 && counters.byteLength === counters.buffer.byteLength
+            ? counters
+            : counters.slice();
+        const lPayload =
+          lengths.byteOffset === 0 && lengths.byteLength === lengths.buffer.byteLength
+            ? lengths
+            : lengths.slice();
+        worker.postMessage(
+          { id, batch: true, key, counters: cPayload, lengths: lPayload, data: payload },
+          [payload.buffer, cPayload.buffer, lPayload.buffer],
+        );
       });
     },
     dispose() {

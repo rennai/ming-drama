@@ -104,15 +104,16 @@ function norm(d: XfDrama | undefined): SeriesSummary | null {
   const title = (d?.title ?? "").replace(/<[^>]+>/g, "").trim();
   if (!d?.duanjuId || !d.source || !title) return null;
   const total = d.total ?? 0;
+  const serial = d.updateStatus === "updating";
   return {
     id: `${d.source}:${d.duanjuId}`,
     source: "xifan",
     title,
     cover: d.coverImageUrl ?? "",
     tags: (d.categories ?? []).slice(0, 4),
-    status: d.updateStatus === "updating" ? "serial" : "fin",
+    status: serial ? "serial" : "fin",
     updatedEps: total,
-    totalEps: total,
+    totalEps: serial ? 0 : total,
     heat: d.playViewText ?? "",
   };
 }
@@ -132,9 +133,6 @@ async function fetchDrama(id: string): Promise<XfDrama> {
 class XifanAdapter implements SourceAdapter {
   id = "xifan";
   label = "西饭";
-  available(): boolean {
-    return true;
-  }
   categories(): string[] {
     return CATEGORIES.map((c) => c.name);
   }
@@ -203,9 +201,6 @@ class XifanAdapter implements SourceAdapter {
       publicData: EMPTY_PUBLIC,
     };
   }
-  async publicData(): Promise<PublicData> {
-    return EMPTY_PUBLIC;
-  }
   async playLink(id: string, ep: number, quality: string): Promise<PlayLinkResult> {
     const e = (await fetchDrama(id)).episodeList?.find((x) => x.index === ep);
     const url = e?.unlock === true ? (e.playUrl ?? "") : "";
@@ -230,16 +225,36 @@ class XifanAdapter implements SourceAdapter {
       variants: [{ quality: "720P", codec: "h264", width: 0, height: 0, encrypted: false, url }],
     };
   }
-  async downloadLinks(id: string, eps: number[], quality: string, fileNames: string[]) {
+  async downloadLinks(id: string, eps: number[], _quality: string, fileNames: string[]) {
+    const drama = await fetchDrama(id);
+    const byEp = new Map((drama.episodeList ?? []).map((x, idx) => [x.index ?? idx + 1, x]));
+    const guardCache = new Map<string, { ok: boolean; reason?: string }>();
     const out = [];
     for (let i = 0; i < eps.length; i++) {
-      const link = await this.playLink(id, eps[i]!, quality);
+      const ep = eps[i]!;
+      const e = byEp.get(ep);
+      const url = e?.unlock === true ? (e.playUrl ?? "") : "";
+      if (!url) {
+        out.push({
+          ep,
+          url: "",
+          fileName: fileNames[i] ?? "",
+          ok: false,
+          reason: "该集未解锁或无播放地址",
+        });
+        continue;
+      }
+      let guard = guardCache.get(url);
+      if (!guard) {
+        guard = await assertPublicHttpUrl(url);
+        guardCache.set(url, guard);
+      }
       out.push({
-        ep: eps[i]!,
-        url: link.url,
+        ep,
+        url: guard.ok ? url : "",
         fileName: fileNames[i] ?? "",
-        ok: !link.unplayable,
-        reason: link.unplayableReason,
+        ok: guard.ok,
+        reason: guard.ok ? undefined : guard.reason,
       });
     }
     return out;

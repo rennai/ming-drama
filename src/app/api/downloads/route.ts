@@ -6,7 +6,10 @@ import { downloadHistory } from "@/lib/db/schema";
 
 /** 下载历史：记录每笔取链/下载发起（design.md §5.9；无队列/暂停/重试） */
 export const GET = withAuth(async ({ req, session }) => {
-  const series = req.nextUrl.searchParams.get("series");
+  const series =
+    req.nextUrl.searchParams.get("series") ?? req.nextUrl.searchParams.get("seriesId");
+  const rawLimit = Number(req.nextUrl.searchParams.get("limit"));
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(500, Math.floor(rawLimit)) : 500;
   const db = getDb();
   const rows = series
     ? db
@@ -19,12 +22,14 @@ export const GET = withAuth(async ({ req, session }) => {
           ),
         )
         .orderBy(desc(downloadHistory.createdAt))
+        .limit(limit)
         .all()
     : db
         .select()
         .from(downloadHistory)
         .where(eq(downloadHistory.userId, session.user.id))
         .orderBy(desc(downloadHistory.createdAt))
+        .limit(limit)
         .all();
   return NextResponse.json({ items: rows });
 });

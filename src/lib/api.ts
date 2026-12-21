@@ -40,9 +40,21 @@ export async function parseBody<T>(
 }
 
 export function clientIp(req: NextRequest): string {
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0]!.trim();
-  return req.headers.get("x-real-ip") ?? "127.0.0.1";
+  // 默认不盲信客户端可伪造的 X-Forwarded-For；仅当显式配置反代可信时取 X-Real-IP 或最右一跳
+  if (process.env.MINGDRAMA_TRUST_PROXY === "1") {
+    const real = req.headers.get("x-real-ip")?.trim();
+    if (real) return real;
+    const fwd = req.headers.get("x-forwarded-for");
+    if (fwd) {
+      const parts = fwd
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const last = parts.at(-1);
+      if (last) return last;
+    }
+  }
+  return "direct";
 }
 
 export interface AuthedContext<P> {

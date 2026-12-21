@@ -13,6 +13,7 @@ import { saveMedia } from "@/lib/media/save";
 import { usePlaySource } from "@/lib/media/use-play-source";
 import { canPlayHevc, pickDecoder } from "@/lib/media/hevc";
 import type { MediaControls } from "@/lib/media/media-controls";
+import { resolveShortcutAction } from "@/lib/media/shortcuts";
 import { startSoftPlayer } from "@/lib/media/soft-player";
 import { fetchEncryptedMedia, keyFromHex } from "@/lib/media/cenc";
 import { discardPredecrypted, peekPredecrypted, startPredecrypt } from "@/lib/media/predecrypt";
@@ -1089,6 +1090,7 @@ export default function PlayPage() {
     if (!useSoft || !play.src || !started) return;
     const video = videoRef.current;
     if (!video) return;
+    unlockingVideoRef.current = false;
     if (appliedVideoRef.current.src) {
       suppressPauseUntilRef.current = Date.now() + 450;
       appliedVideoRef.current = { epKey, src: "" };
@@ -1096,23 +1098,50 @@ export default function PlayPage() {
       video.removeAttribute("src");
     }
     let disposed = false;
+    const controller = new AbortController();
     let engine: MediaControls | null = null;
     patchPlay({ soft: "loading" });
     (async () => {
       try {
-        const file: Blob = play.file ?? (await fetch(play.src).then((response) => response.blob()));
+        const file: Blob =
+          play.file ??
+          (await fetch(play.src, {
+            signal: controller.signal,
+            referrerPolicy: "no-referrer",
+            credentials: "omit",
+          }).then((response) => {
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return response.blob();
+          }));
         if (disposed) return;
         const controls = await startSoftPlayer({
           video,
           file,
           wasmBaseUrl: `${window.location.origin}/software/avplayer`,
+          signal: controller.signal,
           events: {
-            ready: (media) => latest.current.mediaReady(media),
-            time: (seconds) => clock.set({ position: seconds }),
-            play: () => latest.current.syncMediaPlaying(true, true),
-            pause: () => latest.current.syncMediaPlaying(false),
-            end: () => latest.current.onEnded(),
+            ready: (media) => {
+              if (disposed) return;
+              latest.current.mediaReady(media);
+            },
+            time: (seconds) => {
+              if (disposed) return;
+              clock.set({ position: seconds });
+            },
+            play: () => {
+              if (disposed) return;
+              latest.current.syncMediaPlaying(true, true);
+            },
+            pause: () => {
+              if (disposed) return;
+              latest.current.syncMediaPlaying(false);
+            },
+            end: () => {
+              if (disposed) return;
+              latest.current.onEnded();
+            },
             error: (message) => {
+              if (disposed) return;
               patchPlay({ soft: "failed" });
               patchLink({ failMsg: `解码失败：${message}` });
             },
@@ -1134,6 +1163,7 @@ export default function PlayPage() {
     })();
     return () => {
       disposed = true;
+      controller.abort();
       if (mediaRef.current === engine) mediaRef.current = null;
       engine?.destroy?.();
     };
@@ -1308,7 +1338,7 @@ export default function PlayPage() {
     const idx = QUALITIES.indexOf(quality as (typeof QUALITIES)[number]);
     const next = QUALITIES[(idx + 1) % QUALITIES.length]!;
     updateQuality(next);
-    void fetchLink(next, { bypassCache: true, forceStart: started });
+    void fetchLink(next, { bypassCache: false, forceStart: started });
     wakeUi();
   }, [quality, updateQuality, fetchLink, started, wakeUi]);
 
@@ -1363,20 +1393,7 @@ export default function PlayPage() {
         jump(nextEp);
         return;
       }
-      const action =
-        Object.entries(keys).find(([, v]) => v.toLowerCase() === k)?.[0] ??
-        {
-          " ": "play",
-          arrowleft: "seek-back",
-          arrowright: "seek-fwd",
-          s: "speed-down",
-          d: "speed-up",
-          f: "fullscreen",
-          p: "pip",
-          m: "mute",
-          arrowup: "vol-up",
-          arrowdown: "vol-down",
-        }[k];
+      const action = resolveShortcutAction(e.key, keys);
       if (!action) return;
       const media = mediaRef.current;
       switch (action) {

@@ -42,6 +42,7 @@ function getAuth(): AuthInstance {
         enabled: true,
         minPasswordLength: 8,
         requireEmailVerification: false,
+        autoSignIn: false,
         // 密码哈希强制 argon2id（design.md §6：密码 argon2 哈希；Better Auth 默认 scrypt，显式替换）
         password: {
           hash: (password: string) => argon2.hash(password, { type: argon2.argon2id }),
@@ -62,7 +63,14 @@ function getAuth(): AuthInstance {
           path: "/",
         },
       },
-      plugins: [admin({ adminUserIds: [] }), username()],
+      plugins: [
+        admin({ adminUserIds: [] }),
+        username({
+          minUsernameLength: 2,
+          maxUsernameLength: 32,
+          usernameValidator: (u) => /^[a-zA-Z0-9_-]+$/.test(u),
+        }),
+      ],
       user: {
         additionalFields: {
           // 最近登录时间（用户管理展示用；会话创建时回写）

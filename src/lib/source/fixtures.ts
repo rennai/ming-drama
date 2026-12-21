@@ -225,9 +225,6 @@ export class FixedDataAdapter implements SourceAdapter {
   id = "hongguo" as const;
   label = "红果";
   site = WEB_ORIGIN;
-  available() {
-    return true;
-  }
   channels(): ChannelDef[] {
     return HONGGUO_CHANNELS;
   }
@@ -320,7 +317,7 @@ export class FixedDataAdapter implements SourceAdapter {
       publicData: await this.publicData(id),
     };
   }
-  async publicData(_id: string): Promise<PublicData> {
+  private async publicData(_id: string): Promise<PublicData> {
     return {
       score: _id === "3" ? 8.1 : 8.6,
       scoreCount: "3.2 万",

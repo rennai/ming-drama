@@ -3,7 +3,6 @@ import type {
   ChannelDef,
   DownloadItem,
   PlayLinkResult,
-  PublicData,
   SearchGroup,
   SeriesDetail,
   SeriesSummary,
@@ -20,8 +19,6 @@ export interface SourceAdapter {
   label: string;
   /** 来源官网页（design.md §5.3「打开来源页面」= 新标签页打开官网；无则不出该入口） */
   site?: string;
-  /** 该源能否被当前配置启用 */
-  available(): boolean;
   catalog(opts: {
     category: string;
     genre?: string;
@@ -36,7 +33,6 @@ export interface SourceAdapter {
   sorts(): ("hot" | "new")[];
   search(q: string): Promise<SearchGroup>;
   detail(id: string): Promise<SeriesDetail>;
-  publicData(id: string): Promise<PublicData>;
   playLink(
     id: string,
     ep: number,

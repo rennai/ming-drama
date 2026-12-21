@@ -72,4 +72,23 @@ describe("保存一集", () => {
     expect(await saveMedia({ url: CDN, fileName: "x.mp4", key: "not-a-key" })).toBe("密钥格式不对，无法解密");
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("支持自定义 revokeDelayMs 与 AbortSignal 中止", async () => {
+    const controller = new AbortController();
+    const failed = await saveMedia({ url: CDN, fileName: "第6集.mp4", key: KEY_HEX }, undefined, {
+      signal: controller.signal,
+      revokeDelayMs: 8_000,
+    });
+    expect(failed).toBeNull();
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:saved");
+
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(
+      await saveMedia({ url: CDN, fileName: "第7集.mp4", key: KEY_HEX }, undefined, { signal: aborted.signal }),
+    ).toBe("已取消");
+  });
 });

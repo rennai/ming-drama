@@ -26,6 +26,7 @@ export interface SoftPlayerSetup {
    */
   wasmBaseUrl: string;
   events: MediaEvents;
+  signal?: AbortSignal;
 }
 
 /**
@@ -61,13 +62,18 @@ type Listener = (...args: never[]) => void;
 
 /** 启动软解并载入文件；返回控制面。失败时抛错，调用方负责提示 */
 export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibrary = loadStagedSoftLibrary): Promise<MediaControls> {
-  const { video, file, wasmBaseUrl, events } = setup;
+  const { video, file, wasmBaseUrl, events, signal } = setup;
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+  };
+  throwIfAborted();
   // 用到时才加载库（约 600 KB 的主文件加按需的分片）：原生能播的浏览器完全不用下载它
   const loaded = (await load()) as {
     default: new (options: AVPlayerOptions) => Libmedia.default;
     /** 解码器文件的内容指纹（稳定入口里带着；直接加载库本身时没有） */
     wasmRevision?: string;
   };
+  throwIfAborted();
   const AVPlayer = loaded.default;
   if (typeof AVPlayer !== "function") throw new Error("软解库没有加载出来");
   // 解码器走带指纹的地址：内容不变地址不变，浏览器可以一直缓存（见文件头「页面用的加载方式」）。
@@ -137,13 +143,14 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
     },
     destroy: () => {
       for (const [name, listener] of listeners) player.off(name, listener);
-      video.srcObject = null;
+      if (video.srcObject === stream) video.srcObject = null;
       void player.destroy();
     },
   };
 
   try {
     await player.load(new File([file], "episode.mp4", { type: "video/mp4" }), { ext: "mp4", isLive: false });
+    throwIfAborted();
   } catch (error) {
     controls.destroy?.();
     throw error;

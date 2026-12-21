@@ -114,6 +114,7 @@ export const POST = withAuth(async ({ req, session }) => {
       publicDate,
       createdAt: Date.now(),
     })
+    .onConflictDoNothing()
     .run();
   return NextResponse.json({ favorited: true });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";;
 import { useParams, useSearchParams } from "next/navigation";
 import { useRouter } from "next/navigation";
 import { SiteShell } from "@/components/shell";
@@ -80,6 +80,11 @@ export default function SeriesPage() {
   const [dlBusy, setDlBusy] = useState(false);
   const [dlProg, setDlProg] = useState<{ done: number; total: number } | null>(null);
   const [err, setErr] = useState("");
+  const downloadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    downloadAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     if (!sid) return; // 路由参数未就绪时不发请求
@@ -193,6 +198,9 @@ export default function SeriesPage() {
   };
   // 下载进行中的即时反馈：按钮禁用防重复点，文案走 取地址…→逐集进度→完成提示
   const download = async (eps: number[]) => {
+    downloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    downloadAbortRef.current = controller;
     setDlBusy(true);
     setDlProg(null);
     try {
@@ -200,26 +208,52 @@ export default function SeriesPage() {
         withSource(`/api/series/${sid}/download`, source),
         { eps, quality: q, seriesTitle: d.summary.title },
       );
+      if (controller.signal.aborted) return;
       // 加密的先在本机解密再保存；逐集进行，免得同时解密多集占满内存（行为规格 §13.5）
       const ready = r.items.filter((it) => it.ok && it.url);
       const locked = ready.filter((it) => it.key).length;
       if (locked) toast(`有 ${locked} 集是加密流,正在逐集解密,请稍候…`);
       let okCount = 0;
+      const isBatch = ready.length > 1;
       for (const [i, it] of ready.entries()) {
+        if (controller.signal.aborted) return;
         setDlProg({ done: i + 1, total: ready.length });
         // 让出一帧：加密集解密本身有耗时自然会显示进度；未加密集保存是瞬时的，
         // 不让帧的话整个循环在微任务里跑完，React 只提交最终状态、进度一闪都不闪
         await new Promise((r) => requestAnimationFrame(r));
-        if (await saveMedia(it)) continue;
+        if (controller.signal.aborted) return;
+        const fail = await saveMedia(it, undefined, {
+          signal: controller.signal,
+          revokeDelayMs: isBatch ? 8_000 : 60_000,
+        });
+        if (controller.signal.aborted) return;
+        if (fail) continue;
         okCount++;
+        if (isBatch && i + 1 < ready.length) {
+          await new Promise<void>((resolve) => {
+            const t = setTimeout(resolve, 300);
+            controller.signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(t);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+        }
       }
+      if (controller.signal.aborted) return;
       const failed = r.items.length - okCount;
       toast(`已发起 ${okCount} 个下载${failed ? `,${failed} 个失败` : ""}`);
     } catch {
-      toast("取下载地址失败,请重试");
+      if (!controller.signal.aborted) toast("取下载地址失败,请重试");
     } finally {
-      setDlBusy(false);
-      setDlProg(null);
+      if (downloadAbortRef.current === controller) downloadAbortRef.current = null;
+      if (!controller.signal.aborted) {
+        setDlBusy(false);
+        setDlProg(null);
+      }
     }
   };
   // 下载选中：按选择模式勾选的集直接发起（清晰度用操作区 chip 选定的 q）；没勾选先提示

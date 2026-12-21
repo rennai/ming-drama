@@ -2,7 +2,7 @@ import { z } from "zod";
 import { NextRequest, NextResponse } from "next/server";
 import { authApi } from "@/lib/db/auth";
 import { clientIp, json, jsonError, parseBody } from "@/lib/api";
-import { getLoginThrottle } from "@/lib/auth-lock";
+import { getIpLoginThrottle, getLoginThrottle } from "@/lib/auth-lock";
 import { bootstrapOnce } from "@/lib/bootstrap";
 
 /**
@@ -21,30 +21,41 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   const parsed = await parseBody(req, bodySchema);
   if (!parsed.ok) return parsed.res;
   const { username, password } = parsed.data;
+  const normalizedUsername = username.trim().toLowerCase();
 
-  const throttle = getLoginThrottle();
-  const key = `${clientIp(req)}|${username.toLowerCase()}`;
-  const gate = throttle.check(key);
-  if (!gate.allowed) {
+  const userThrottle = getLoginThrottle();
+  const ipThrottle = getIpLoginThrottle();
+  const ipKey = `ip:${clientIp(req)}`;
+  const userKey = `user:${normalizedUsername}`;
+
+  const userGate = userThrottle.check(userKey);
+  if (!userGate.allowed) {
     return jsonError(
-      gate.reason === "locked" ? "LOCKED" : "TOO_MANY_ATTEMPTS",
-      gate.reason === "locked"
-        ? `失败次数过多，账号已临时锁定，请 ${gate.retryAfterSec} 秒后再试`
+      userGate.reason === "locked" ? "LOCKED" : "TOO_MANY_ATTEMPTS",
+      userGate.reason === "locked"
+        ? `失败次数过多，账号已临时锁定，请 ${userGate.retryAfterSec} 秒后再试`
         : "尝试过于频繁，请稍后再试",
       429,
-      { retryAfterSec: gate.retryAfterSec },
+      { retryAfterSec: userGate.retryAfterSec },
     );
   }
-  throttle.recordAttempt(key);
+  const ipGate = ipThrottle.check(ipKey);
+  if (!ipGate.allowed) {
+    return jsonError("TOO_MANY_ATTEMPTS", "尝试过于频繁，请稍后再试", 429, {
+      retryAfterSec: ipGate.retryAfterSec,
+    });
+  }
+  ipThrottle.recordAttempt(ipKey);
+  userThrottle.recordAttempt(userKey);
 
   try {
     const res = await authApi.signInUsername({
-      body: { username, password },
+      body: { username: normalizedUsername, password },
       headers: req.headers,
       asResponse: true,
     });
     if (!res.ok) {
-      throttle.recordFailure(key);
+      userThrottle.recordFailure(userKey);
       return jsonError("INVALID_CREDENTIALS", "用户名或密码不正确", 401);
     }
     // 禁用账号：Better Auth 会拒绝登录（banned user），落到 !res.ok 分支；
@@ -52,7 +63,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     const body = (await res.json()) as {
       user?: { id: string; name: string; username: string | null; role: string | null };
     };
-    throttle.recordSuccess(key);
+    userThrottle.recordSuccess(userKey);
     const out = json({
       user: {
         id: body.user?.id,
@@ -65,8 +76,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return out;
   } catch {
     // Better Auth 抛错 = 凭据无效/账号禁用
-    throttle.recordFailure(key);
-    const after = throttle.check(key);
+    userThrottle.recordFailure(userKey);
+    const after = userThrottle.check(userKey);
     return jsonError("INVALID_CREDENTIALS", "用户名或密码不正确", 401, {
       locked: after.reason === "locked",
       retryAfterSec: after.retryAfterSec,

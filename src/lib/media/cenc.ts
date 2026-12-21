@@ -629,33 +629,55 @@ function assertSamplesInMdat(file: File, jobs: Job[]): void {
   }
 }
 
-type CtrDecryptor = (counter: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>) => Promise<Uint8Array> | Uint8Array;
+type CtrMode =
+  | { kind: "direct"; decrypt: (counter: Uint8Array<ArrayBuffer>, data: Uint8Array<ArrayBuffer>) => Promise<Uint8Array> | Uint8Array }
+  | { kind: "worker"; worker: AesWorkerHandle };
 
-/** 优先用原生 WebCrypto；非安全上下文（如局域网 HTTP）下浏览器不提供 crypto.subtle，自动降级为纯 JS AES-CTR */
-async function createCtrDecryptor(rawKey: Uint8Array<ArrayBuffer>): Promise<CtrDecryptor> {
+/** 优先用原生 WebCrypto；非安全上下文（如局域网 HTTP）下浏览器不提供 crypto.subtle，自动降级为纯 JS AES-CTR（优先批量 Worker） */
+async function createCtrMode(rawKey: Uint8Array<ArrayBuffer>): Promise<CtrMode> {
   const subtle = globalThis.crypto?.subtle;
   if (subtle && typeof subtle.importKey === "function" && typeof subtle.decrypt === "function") {
     const cryptoKey = await subtle.importKey("raw", rawKey, "AES-CTR", false, ["decrypt"]);
-    return async (counter, data) => new Uint8Array(await subtle.decrypt({ name: "AES-CTR", counter, length: 64 }, cryptoKey, data));
+    return {
+      kind: "direct",
+      decrypt: async (counter, data) =>
+        new Uint8Array(await subtle.decrypt({ name: "AES-CTR", counter, length: 64 }, cryptoKey, data)),
+    };
   }
-  // 非安全上下文：纯 JS 解密放进 Worker（Transferable 零拷贝往返），大文件不再卡死主线程（0003 §2.3）
   const worker = createAesCtrWorker();
   if (worker) {
-    const handle = worker;
-    return async (counter, data) => handle.decrypt(rawKey, counter, data);
+    return { kind: "worker", worker };
   }
   // 无 Worker 环境（Node 单测等）：回落主线程纯 JS 实现
   const aesKey = expandAesKey(rawKey);
-  return (counter, data) => aesCtr64(aesKey, counter, data);
+  return { kind: "direct", decrypt: (counter, data) => aesCtr64(aesKey, counter, data) };
 }
 
-/** 单例 Worker：同页多次解密复用同一线程；线程崩溃后清空引用以便下次重建或回落主线程 */
+/** 单例 Worker：同页多次解密复用同一线程；闲置 60 秒自动销毁释放内存；线程崩溃后清空引用 */
+const WORKER_IDLE_MS = 60_000;
 let sharedAesWorker: AesWorkerHandle | null = null;
+let workerIdleTimer: ReturnType<typeof setTimeout> | null = null;
+let activeWorkerCalls = 0;
+
+function touchAesWorkerIdle(): void {
+  if (workerIdleTimer) clearTimeout(workerIdleTimer);
+  workerIdleTimer = setTimeout(() => {
+    workerIdleTimer = null;
+    if (activeWorkerCalls === 0 && sharedAesWorker) {
+      sharedAesWorker.dispose();
+      sharedAesWorker = null;
+    }
+  }, WORKER_IDLE_MS);
+  (workerIdleTimer as { unref?: () => void }).unref?.();
+}
+
 function createAesCtrWorker(): AesWorkerHandle | null {
-  if (sharedAesWorker?.alive) return sharedAesWorker;
-  sharedAesWorker = createAesWorker(() => {
-    sharedAesWorker = null;
-  });
+  if (!sharedAesWorker?.alive) {
+    sharedAesWorker = createAesWorker(() => {
+      sharedAesWorker = null;
+    });
+  }
+  if (sharedAesWorker) touchAesWorkerIdle();
   return sharedAesWorker;
 }
 
@@ -680,45 +702,108 @@ export async function decryptCencMp4(
   }
   if (key.length !== 16 && key.length !== 24 && key.length !== 32) throw new CencError("CENC_BAD_KEY");
   const rawKey = new Uint8Array(key);
-  const decryptCtr = await createCtrDecryptor(rawKey);
+  const mode = await createCtrMode(rawKey);
 
   const total = jobs.reduce((sum, { sample }) => sum + protectedLength(sample), 0);
   let done = 0;
   options.onProgress?.(0);
-  for (let at = 0; at < jobs.length; at += SAMPLES_PER_BATCH) {
-    options.signal?.throwIfAborted();
-    await Promise.all(
-      jobs.slice(at, at + SAMPLES_PER_BATCH).map(async ({ sample, protection }) => {
-        const iv = sample.iv?.length ? sample.iv : protection.constantIv;
-        if (!iv || (iv.length !== 8 && iv.length !== 16)) throw new CencError("CENC_UNSUPPORTED", "找不到可用的 IV");
-        // 同一样本内各子样本的受保护部分连续使用同一段密钥流：拼成一段一次解密，再各自写回
-        const starts = protectedOffsets(sample);
-        if (sample.subs?.length && starts.length !== sample.subs.length) throw new CencError("CENC_MALFORMED", "子样本表异常");
-        const lengths = sample.subs?.length ? sample.subs.map(([, bytes]) => bytes) : [sample.size];
-        const joined = new Uint8Array(lengths.reduce((sum, bytes) => sum + bytes, 0));
-        // Worker 模式下 joined 的 buffer 会被 Transferable 转移而 detach（length 变 0），
-        // 进度累加必须用转移前的长度（0003 审查 P0-3）
-        const sampleLen = joined.length;
-        let cursor = 0;
-        for (let i = 0; i < starts.length; i++) {
-          const from = sample.offset + starts[i]!;
-          if (from + lengths[i]! > file.bytes.length) throw new CencError("CENC_MALFORMED", "样本数据越界");
-          joined.set(file.bytes.subarray(from, from + lengths[i]!), cursor);
-          cursor += lengths[i]!;
+  if (mode.kind === "worker") activeWorkerCalls += 1;
+  try {
+    for (let at = 0; at < jobs.length; at += SAMPLES_PER_BATCH) {
+      options.signal?.throwIfAborted();
+      const batchJobs = jobs.slice(at, at + SAMPLES_PER_BATCH);
+      if (mode.kind === "worker") {
+        // Worker 批量路径：整批 128 样本打包进单块缓冲，仅 1 次 postMessage 往返
+        const prepared = batchJobs.map(({ sample, protection }) => {
+          const iv = sample.iv?.length ? sample.iv : protection.constantIv;
+          if (!iv || (iv.length !== 8 && iv.length !== 16)) throw new CencError("CENC_UNSUPPORTED", "找不到可用的 IV");
+          const starts = protectedOffsets(sample);
+          if (sample.subs?.length && starts.length !== sample.subs.length) throw new CencError("CENC_MALFORMED", "子样本表异常");
+          const lengths = sample.subs?.length ? sample.subs.map(([, bytes]) => bytes) : [sample.size];
+          let sampleBytes = 0;
+          for (let i = 0; i < starts.length; i++) {
+            const from = sample.offset + starts[i]!;
+            if (from + lengths[i]! > file.bytes.length) throw new CencError("CENC_MALFORMED", "样本数据越界");
+            sampleBytes += lengths[i]!;
+          }
+          const counter = new Uint8Array(16);
+          counter.set(iv);
+          return { sample, starts, lengths, sampleBytes, counter };
+        });
+        const batchTotal = prepared.reduce((sum, item) => sum + item.sampleBytes, 0);
+        if (batchTotal > 0) {
+          const counters = new Uint8Array(prepared.length * 16);
+          const lengths = new Uint32Array(prepared.length);
+          const batchData = new Uint8Array(batchTotal);
+          let cursor = 0;
+          prepared.forEach((item, idx) => {
+            counters.set(item.counter, idx * 16);
+            lengths[idx] = item.sampleBytes;
+            for (let i = 0; i < item.starts.length; i++) {
+              const from = item.sample.offset + item.starts[i]!;
+              batchData.set(file.bytes.subarray(from, from + item.lengths[i]!), cursor);
+              cursor += item.lengths[i]!;
+            }
+          });
+          const plainBatch = await mode.worker.decryptBatch(rawKey, counters, lengths, batchData);
+          cursor = 0;
+          for (const item of prepared) {
+            for (let i = 0; i < item.starts.length; i++) {
+              const len = item.lengths[i]!;
+              file.bytes.set(plainBatch.subarray(cursor, cursor + len), item.sample.offset + item.starts[i]!);
+              cursor += len;
+            }
+          }
+          done += batchTotal;
         }
-        const counter = new Uint8Array(16);
-        counter.set(iv); // IV 左对齐，右侧补零
-        const plain = joined.length === 0 ? joined : await decryptCtr(counter, joined);
-        cursor = 0;
-        for (let i = 0; i < starts.length; i++) {
-          file.bytes.set(plain.subarray(cursor, cursor + lengths[i]!), sample.offset + starts[i]!);
-          cursor += lengths[i]!;
-        }
-        done += sampleLen;
-      }),
-    );
-    options.onProgress?.(Math.min(1, done / total));
-    if (at + SAMPLES_PER_BATCH < jobs.length) await yieldToEventLoop();
+      } else {
+        await Promise.all(
+          batchJobs.map(async ({ sample, protection }) => {
+            const iv = sample.iv?.length ? sample.iv : protection.constantIv;
+            if (!iv || (iv.length !== 8 && iv.length !== 16)) throw new CencError("CENC_UNSUPPORTED", "找不到可用的 IV");
+            const counter = new Uint8Array(16);
+            counter.set(iv); // IV 左对齐，右侧补零
+            if (!sample.subs?.length) {
+              if (sample.offset + sample.size > file.bytes.length) throw new CencError("CENC_MALFORMED", "样本数据越界");
+              if (sample.size > 0) {
+                const slice = file.bytes.subarray(sample.offset, sample.offset + sample.size);
+                const plain = await mode.decrypt(counter, slice);
+                file.bytes.set(plain, sample.offset);
+                done += sample.size;
+              }
+              return;
+            }
+            // 同一样本内各子样本的受保护部分连续使用同一段密钥流：拼成一段一次解密，再各自写回
+            const starts = protectedOffsets(sample);
+            if (starts.length !== sample.subs.length) throw new CencError("CENC_MALFORMED", "子样本表异常");
+            const lengths = sample.subs.map(([, bytes]) => bytes);
+            const joined = new Uint8Array(lengths.reduce((sum, bytes) => sum + bytes, 0));
+            const sampleLen = joined.length;
+            let cursor = 0;
+            for (let i = 0; i < starts.length; i++) {
+              const from = sample.offset + starts[i]!;
+              if (from + lengths[i]! > file.bytes.length) throw new CencError("CENC_MALFORMED", "样本数据越界");
+              joined.set(file.bytes.subarray(from, from + lengths[i]!), cursor);
+              cursor += lengths[i]!;
+            }
+            const plain = joined.length === 0 ? joined : await mode.decrypt(counter, joined);
+            cursor = 0;
+            for (let i = 0; i < starts.length; i++) {
+              file.bytes.set(plain.subarray(cursor, cursor + lengths[i]!), sample.offset + starts[i]!);
+              cursor += lengths[i]!;
+            }
+            done += sampleLen;
+          }),
+        );
+      }
+      options.onProgress?.(Math.min(1, done / total));
+      if (at + SAMPLES_PER_BATCH < jobs.length) await yieldToEventLoop();
+    }
+  } finally {
+    if (mode.kind === "worker") {
+      activeWorkerCalls = Math.max(0, activeWorkerCalls - 1);
+      touchAesWorkerIdle();
+    }
   }
 
   // 改写标记（文件长度与所有偏移都不变）：条目类型恢复成原始格式；sinf 与加密相关的盒原地改成同大小的 free
@@ -820,7 +905,7 @@ function startDownload(
       await response.body?.cancel();
       throw new CencError("CENC_FETCH", "文件过大");
     }
-    const bytes = await readBody(response, (loaded) => onBytes(loaded, total), controller.signal, limit);
+    const bytes = await readBody(response, (loaded) => onBytes(loaded, total), controller.signal, limit, total);
     if (!bytes.length) throw new CencError("CENC_FETCH", "空正文");
     return bytes;
   })();
@@ -901,22 +986,39 @@ async function readBody(
   onProgress?: (loaded: number) => void,
   signal?: AbortSignal,
   limit = Number.MAX_SAFE_INTEGER,
+  declaredTotal = 0,
 ): Promise<Uint8Array> {
   if (!response.body) return new Uint8Array(await response.arrayBuffer());
   const reader = response.body.getReader();
+  const canPrealloc = Number.isFinite(declaredTotal) && declaredTotal > 0 && declaredTotal <= limit;
+  let prealloc: Uint8Array | null = canPrealloc ? new Uint8Array(declaredTotal) : null;
   const parts: Uint8Array[] = [];
   let loaded = 0;
   for (;;) {
     signal?.throwIfAborted();
     const { done, value } = await reader.read();
     if (done) break;
-    parts.push(value);
-    loaded += value.length;
-    if (loaded > limit) {
+    if (loaded + value.length > limit) {
       await reader.cancel();
       throw new CencError("CENC_FETCH", "文件过大");
     }
+    if (prealloc) {
+      if (loaded + value.length <= prealloc.length) {
+        prealloc.set(value, loaded);
+      } else {
+        // 实收字节超过声明的 Content-Length：无缝回退动态拼接
+        if (loaded > 0) parts.push(prealloc.slice(0, loaded));
+        parts.push(value);
+        prealloc = null;
+      }
+    } else {
+      parts.push(value);
+    }
+    loaded += value.length;
     onProgress?.(loaded);
+  }
+  if (prealloc) {
+    return loaded === prealloc.length ? prealloc : prealloc.slice(0, loaded);
   }
   const out = new Uint8Array(loaded);
   let at = 0;

@@ -96,13 +96,14 @@ jobs:
           # latest=auto：semver 标签自动加 latest，预发布（含 -）不加；替代 type=raw 避免与默认 latest 重复
           flavor: latest=auto
 
-      - name: Build image locally for vulnerability scan
+      - name: Build image OCI tarball for vulnerability scan
+        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ matrix.platform }}
-          load: true
-          tags: mingdrama:scan
+          provenance: false
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=build-${{ env.PLATFORM_PAIR }}
           cache-to: type=gha,mode=max,scope=build-${{ env.PLATFORM_PAIR }}
@@ -113,32 +114,38 @@ jobs:
       - name: Scan image with Trivy (HIGH & CRITICAL, fixable)
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: mingdrama:scan
+          input: ${{ runner.temp }}/image.tar
           format: table
           exit-code: "1"
           ignore-unfixed: true
           vuln-type: os,library
           severity: HIGH,CRITICAL
 
-      - name: Push image by digest to GHCR
+      - name: Push verified image by digest to GHCR
         id: push
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          provenance: false
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=build-${{ env.PLATFORM_PAIR }}
-          # 与上方扫描构建同理：runner 层不走缓存，保证 Debian 安全补丁随每次发版刷新
-          no-cache-filters: |
-            runner
 
-      - name: Export digest
+      - name: Verify digest consistency and export
         shell: bash
         run: |
+          SCAN_DIGEST="${{ steps.build.outputs.digest }}"
+          if [ -z "$SCAN_DIGEST" ]; then
+            SCAN_DIGEST="$(tar -xOf "${{ runner.temp }}/image.tar" index.json | jq -r '.manifests[0].digest')"
+          fi
+          PUSH_DIGEST="${{ steps.push.outputs.digest }}"
+          if [ "$SCAN_DIGEST" != "$PUSH_DIGEST" ]; then
+            echo "扫描产物 digest ($SCAN_DIGEST) 与推送 digest ($PUSH_DIGEST) 不一致"
+            exit 1
+          fi
           mkdir -p "${{ runner.temp }}/digests"
-          digest="${{ steps.push.outputs.digest }}"
-          touch "${{ runner.temp }}/digests/${digest#sha256:}"
+          touch "${{ runner.temp }}/digests/${PUSH_DIGEST#sha256:}"
 
       - name: Upload digest
         uses: actions/upload-artifact@v7

@@ -1,5 +1,20 @@
-import { describe, expect, it } from "vitest";
-import { assertPublicHttpUrl, isForbiddenIp, isFakeIp } from "@/lib/media-guard";
+import { describe, expect, it, vi } from "vitest";
+
+const { lookupMock } = vi.hoisted(() => ({
+  lookupMock: vi.fn(async () => [{ address: "93.184.216.34", family: 4 }]),
+}));
+
+vi.mock("node:dns/promises", () => ({
+  lookup: lookupMock,
+}));
+
+import {
+  assertPublicHttpUrl,
+  clearDnsCacheForTests,
+  expandIpv6,
+  isFakeIp,
+  isForbiddenIp,
+} from "@/lib/media-guard";
 
 const okResolver = () => Promise.resolve([{ address: "93.184.216.34" }]);
 
@@ -45,10 +60,29 @@ describe("媒体地址公网校验（SSRF 防护，行为规格 §9）", () => {
   it("IPv6 仅放行 2000::/3 全局单播（排除 Teredo/6to4/文档段）", () => {
     expect(isForbiddenIp("2606:4700::6810:84e5")).toBe(false); // 公网全局单播
     expect(isForbiddenIp("2001:db8::1")).toBe(true); // 文档段
+    expect(isForbiddenIp("2001:0db8::1")).toBe(true); // 未压缩文档段
+    expect(isForbiddenIp("2001:db80::1")).toBe(false); // 合法公网段，不能误杀
     expect(isForbiddenIp("2001::1")).toBe(true); // Teredo
+    expect(isForbiddenIp("2001:00::1")).toBe(true); // 未压缩前导零 Teredo
     expect(isForbiddenIp("2002::1")).toBe(true); // 6to4
     expect(isForbiddenIp("100::1")).toBe(true); // 非 2000::/3
     expect(isForbiddenIp("::ffff:8.8.8.8")).toBe(true); // IPv4 映射非全局单播
+    expect(expandIpv6("2001:db8::1")).toEqual([0x2001, 0x0db8, 0, 0, 0, 0, 0, 1]);
+  });
+
+  it("默认解析器命中 45 秒 DNS 缓存，失败不缓存", async () => {
+    clearDnsCacheForTests();
+    lookupMock.mockReset();
+    lookupMock.mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }]);
+    expect((await assertPublicHttpUrl("https://cache-hit.example.com/1")).ok).toBe(true);
+    expect((await assertPublicHttpUrl("https://cache-hit.example.com/2")).ok).toBe(true);
+    expect(lookupMock).toHaveBeenCalledTimes(1);
+
+    lookupMock.mockRejectedValueOnce(new Error("NXDOMAIN"));
+    expect((await assertPublicHttpUrl("https://cache-fail.example.com/1")).ok).toBe(false);
+    lookupMock.mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }]);
+    expect((await assertPublicHttpUrl("https://cache-fail.example.com/2")).ok).toBe(true);
+    expect(lookupMock).toHaveBeenCalledTimes(3);
   });
 
   it("拒绝解析到内网的域名（DNS rebinding 防护）", async () => {

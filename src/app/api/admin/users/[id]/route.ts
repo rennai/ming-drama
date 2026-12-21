@@ -3,7 +3,7 @@ import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { jsonError, withAuth } from "@/lib/api";
 import { authApi } from "@/lib/db/auth";
-import { getDb } from "@/lib/db/client";
+import { getDb, getSqlite } from "@/lib/db/client";
 import { user } from "@/lib/db/auth-schema";
 import {
   downloadHistory,
@@ -108,13 +108,15 @@ export const DELETE = withAuth<{ id: string }>(
     }
     // admin 插件的 removeUser 自带会话撤销；headers 用于管理员校验
     await authApi.removeUser({ body: { userId: params.id }, headers: req.headers });
-    // 清理该用户的业务表孤儿数据
+    // 清理该用户的业务表孤儿数据（单事务原子清理）
     const db = getDb();
-    db.delete(watchHistory).where(eq(watchHistory.userId, params.id)).run();
-    db.delete(favorites).where(eq(favorites.userId, params.id)).run();
-    db.delete(playerPrefs).where(eq(playerPrefs.userId, params.id)).run();
-    db.delete(searchHistory).where(eq(searchHistory.userId, params.id)).run();
-    db.delete(downloadHistory).where(eq(downloadHistory.userId, params.id)).run();
+    getSqlite().transaction(() => {
+      db.delete(watchHistory).where(eq(watchHistory.userId, params.id)).run();
+      db.delete(favorites).where(eq(favorites.userId, params.id)).run();
+      db.delete(playerPrefs).where(eq(playerPrefs.userId, params.id)).run();
+      db.delete(searchHistory).where(eq(searchHistory.userId, params.id)).run();
+      db.delete(downloadHistory).where(eq(downloadHistory.userId, params.id)).run();
+    })();
     return NextResponse.json({ ok: true });
   },
   { admin: true },

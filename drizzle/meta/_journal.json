@@ -50,6 +50,13 @@
       "when": 1795857760676,
       "tag": "0006_bored_rafael_vega",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797816533054,
+      "tag": "0007_tearful_electro",
+      "breakpoints": true
     }
   ]
 }

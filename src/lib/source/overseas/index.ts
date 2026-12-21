@@ -2,7 +2,6 @@ import type { SourceAdapter } from "../adapter";
 import type {
   CatalogResult,
   PlayLinkResult,
-  PublicData,
   SearchGroup,
   SeriesDetail,
   SeriesSummary,
@@ -25,14 +24,10 @@ interface NextDataShape {
 }
 
 export function extractNextData(html: string): NextDataShape | null {
-  const i = html.indexOf("__NEXT_DATA__");
-  if (i < 0) return null;
-  const start = html.indexOf(">", i);
-  if (start < 0) return null;
-  const end = html.indexOf("</script>", start);
-  const raw = end < 0 ? html.slice(start + 1) : html.slice(start + 1, end);
+  const m = /<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/.exec(html);
+  if (!m) return null;
   try {
-    return JSON.parse(raw.trim()) as NextDataShape;
+    return JSON.parse(m[1]!.trim()) as NextDataShape;
   } catch {
     return null;
   }
@@ -67,13 +62,10 @@ class ReelshortAdapter implements SourceAdapter {
   id = "reelshort";
   label = "海外源";
   site = "https://www.reelshort.com";
-  /** 缓存每部剧的 chapterId 列表（按集号 1-based 索引），避免取链把集号误当 chapterId */
-  private chapterMap = new Map<string, (string | number)[]>();
+  /** 缓存每部剧的 chapterId 列表（按集号 1-based 索引），避免取链把集号误当 chapterId；TTL+LRU 防无限增长 */
+  private chapterMap = new TtlCache<(string | number)[]>(30 * 60_000, 128);
   /** 首页书架列表缓存（3min 新鲜 / 20min SWR）：翻页切片直接复用同一份数据 */
   private shelfCache = new TtlCache<SeriesSummary[]>(20 * 60_000, 4, 3 * 60_000);
-  available(): boolean {
-    return true;
-  }
   categories() {
     return [];
   }
@@ -111,11 +103,12 @@ class ReelshortAdapter implements SourceAdapter {
     return { source: this.id, sourceLabel: this.label, items, hasMore: false };
   }
   async detail(id: string): Promise<SeriesDetail> {
-    const data = await this.page(`/movie/x-${id}`);
+    const data = await this.page(`/movie/x-${encodeURIComponent(id)}`);
     const pp = (data?.props?.pageProps ?? {}) as {
       drama?: { bookInfo?: RsItem; chapterList?: { chapterId?: number; number?: number; isLock?: boolean }[] };
     };
-    const info = pp.drama?.bookInfo ?? {};
+    const info = pp.drama?.bookInfo;
+    if (!info?.bookId) throw new Error("RS_NOT_FOUND");
     const chapters = pp.drama?.chapterList ?? [];
     if (chapters.length > 0) {
       this.chapterMap.set(
@@ -134,18 +127,15 @@ class ReelshortAdapter implements SourceAdapter {
       publicData: { score: null, scoreCount: "", likes: "", firstPublicDate: null },
     };
   }
-  async publicData(): Promise<PublicData> {
-    return { score: null, scoreCount: "", likes: "", firstPublicDate: null };
-  }
   async playLink(id: string, ep: number, quality: string): Promise<PlayLinkResult> {
-    if (!this.chapterMap.has(id)) {
+    if (!this.chapterMap.peek(id)) {
       await this.detail(id).catch(() => null);
     }
-    const chapterId = this.chapterMap.get(id)?.[ep - 1] ?? ep;
+    const chapterId = this.chapterMap.peek(id)?.[ep - 1] ?? ep;
     // 取链页：/episodes/episode-{n}-x-{bookId}-{chapterId}?play_time=1
-    const data = await this.page(`/episodes/episode-${ep}-x-${id}-${chapterId}?play_time=1`).catch(
-      () => null,
-    );
+    const data = await this.page(
+      `/episodes/episode-${ep}-x-${encodeURIComponent(id)}-${encodeURIComponent(String(chapterId))}?play_time=1`,
+    ).catch(() => null);
     const pp = (data?.props?.pageProps ?? {}) as {
       episode?: { videoUrl?: string; locked?: boolean; is_lock?: boolean; isCharge?: string };
     };
@@ -167,17 +157,28 @@ class ReelshortAdapter implements SourceAdapter {
     };
   }
   async downloadLinks(id: string, eps: number[], quality: string, fileNames: string[]) {
-    const out = [];
-    for (let i = 0; i < eps.length; i++) {
-      const link = await this.playLink(id, eps[i]!, quality);
-      out.push({
-        ep: eps[i]!,
-        url: link.url,
-        fileName: fileNames[i] ?? "",
-        ok: !link.unplayable,
-        reason: link.unplayableReason,
-      });
+    if (!this.chapterMap.peek(id)) {
+      await this.detail(id).catch(() => null);
     }
+    const out = new Array<{ ep: number; url: string; fileName: string; ok: boolean; reason?: string }>(eps.length);
+    let cursor = 0;
+    const workers = Math.min(4, eps.length);
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursor < eps.length) {
+          const i = cursor++;
+          const ep = eps[i]!;
+          const link = await this.playLink(id, ep, quality);
+          out[i] = {
+            ep,
+            url: link.url,
+            fileName: fileNames[i] ?? "",
+            ok: !link.unplayable,
+            reason: link.unplayableReason,
+          };
+        }
+      }),
+    );
     return out;
   }
   async sequel(id: string): Promise<SeriesSummary[]> {

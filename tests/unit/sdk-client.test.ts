@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  buildSpawnEnv,
   pickSignerEntry,
   resetSdkClientForTests,
   resolveServiceIdleMs,
@@ -384,5 +385,45 @@ describe("闲置时长配置与健康状态", () => {
     await recover;
     expect(customClient.isDegraded()).toBe(false);
     expect(customClient.status()).toMatchObject({ state: "ready", failStreak: 0, lastError: null });
+  });
+});
+
+describe("IPC 竞态隔离与子进程堆预算", () => {
+  it("超时杀进程后紧随请求立刻拉起新进程，且旧进程半行 stdout 不污染新进程", async () => {
+    const first = client.resolveMany(["101"]);
+    const rej = expect(first).rejects.toThrow(new SdkClientError("SDK_TIMEOUT"));
+    await vi.waitFor(() => expect(spawned).toHaveLength(1));
+    // 旧进程发出一半 JSON 后卡死超时
+    spawned[0]!.write('{"id":1,"ok":true');
+    await vi.advanceTimersByTimeAsync(120_001);
+    await rej;
+
+    // 紧接着发起新请求：必须拉起新进程 spawned[1]，且不被旧进程残留半行破坏
+    const second = client.resolveMany(["102"]);
+    await vi.waitFor(() => expect(spawned).toHaveLength(2));
+    // 旧进程延迟吐出后半截 JSON 与意外退出也不应影响新进程
+    spawned[0]!.write(',"models":{}}\n');
+    spawned[0]!.exit(null);
+
+    spawned[1]!.reply(batchReply(2, ["102"]));
+    expect((await second).videos.has("102")).toBe(true);
+  });
+
+  it("stdin 触发 EPIPE 错误时不崩溃；buildSpawnEnv 注入 --max-old-space-size=192", () => {
+    expect(buildSpawnEnv({ PATH: "/usr/bin" }).NODE_OPTIONS).toBe("--max-old-space-size=192");
+    expect(buildSpawnEnv({ NODE_OPTIONS: "--trace-warnings" }).NODE_OPTIONS).toBe(
+      "--trace-warnings --max-old-space-size=192",
+    );
+    expect(buildSpawnEnv({ NODE_OPTIONS: "--max-old-space-size=256" }).NODE_OPTIONS).toBe(
+      "--max-old-space-size=256",
+    );
+
+    // 模拟 child.stdin 在写入/空闲期间触发 error 事件
+    const work = client.resolveMany(["201"]);
+    return vi.waitFor(() => expect(spawned).toHaveLength(1)).then(async () => {
+      expect(() => spawned[0]!.child.stdin && (spawned[0]!.child.stdin as PassThrough).emit("error", new Error("EPIPE"))).not.toThrow();
+      spawned[0]!.reply(batchReply(1, ["201"]));
+      expect((await work).videos.has("201")).toBe(true);
+    });
   });
 });

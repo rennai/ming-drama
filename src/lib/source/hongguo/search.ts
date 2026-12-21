@@ -111,6 +111,7 @@ class BdmsSearchSession {
   private dom: JSDOM | null = null;
   private initPromise: Promise<"bdms" | "direct"> | null = null;
   private createdAt = 0;
+  private generation = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
 
   private touchIdle(): void {
@@ -138,10 +139,14 @@ class BdmsSearchSession {
     this.createdAt = 0;
   }
 
-  private async ensure(): Promise<"bdms" | "direct"> {
+  private closeIfGeneration(gen: number): void {
+    if (this.generation === gen) this.close();
+  }
+
+  private async ensure(): Promise<{ mode: "bdms" | "direct"; gen: number }> {
     if (this.dom && Date.now() - this.createdAt < SESSION_TTL_MS) {
       this.touchIdle();
-      return "bdms";
+      return { mode: "bdms", gen: this.generation };
     }
     if (this.dom) this.close();
     if (!this.initPromise) {
@@ -149,7 +154,8 @@ class BdmsSearchSession {
         this.initPromise = null;
       });
     }
-    return this.initPromise;
+    const mode = await this.initPromise;
+    return { mode, gen: this.generation };
   }
 
   private async initialize(): Promise<"bdms" | "direct"> {
@@ -279,9 +285,13 @@ class BdmsSearchSession {
         throw new Error("BDMS_INIT_TIMEOUT");
       }
       await new Promise((r) => setTimeout(r, 150));
+      // 脚本执行完成且 bdms 已挂上 window，释放 DOM 中 1.5–2MB 脚本文本副本
+      glueScript.remove();
+      initScript.remove();
 
       this.dom = dom;
       this.createdAt = Date.now();
+      this.generation += 1;
       this.touchIdle();
       return "bdms";
     } catch (e) {
@@ -295,14 +305,14 @@ class BdmsSearchSession {
   }
 
   async getJsonText(url: string, timeoutMs: number): Promise<string> {
-    const runOnce = async (): Promise<{ status: number; text: string }> => {
-      const mode = await this.ensure();
+    const runOnce = async (): Promise<{ status: number; text: string; gen: number }> => {
+      const { mode, gen } = await this.ensure();
       if (mode === "direct" || !this.dom) {
         const text = await webGet(url, {
           accept: "application/json, text/plain, */*",
           timeoutMs,
         });
-        return { status: 200, text };
+        return { status: 200, text, gen };
       }
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -312,7 +322,7 @@ class BdmsSearchSession {
           headers: { accept: "application/json, text/plain, */*" },
         });
         const text = await res.text();
-        return { status: res.status, text };
+        return { status: res.status, text, gen };
       } finally {
         clearTimeout(timer);
       }
@@ -320,8 +330,8 @@ class BdmsSearchSession {
 
     const first = await runOnce();
     if (first.status === 403 || first.status === 444) {
-      // 会话过期或被风控拦截：重建沙箱会话重试一次
-      this.close();
+      // 会话过期或被风控拦截：仅当世代仍未变更时关闭重建重试，防并发误杀新沙箱
+      this.closeIfGeneration(first.gen);
       const second = await runOnce();
       if (second.status < 200 || second.status >= 300) {
         throw new Error(`WEB_HTTP_${second.status}`);

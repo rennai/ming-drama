@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { and, asc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { jsonError, withAuth } from "@/lib/api";
-import { getDb } from "@/lib/db/client";
+import { getDb, getSqlite } from "@/lib/db/client";
 import { searchHistory } from "@/lib/db/schema";
 
 /** 个人搜索历史：点词回填、单条删除、清空（design.md §5.4，按用户隔离） */
@@ -11,11 +11,10 @@ export const GET = withAuth(async ({ session }) => {
     .select()
     .from(searchHistory)
     .where(eq(searchHistory.userId, session.user.id))
-    .orderBy(asc(searchHistory.createdAt))
+    .orderBy(desc(searchHistory.createdAt))
+    .limit(20)
     .all();
-  // 最近 20 条，时间倒序
-  const items = rows.slice(-20).map((r) => r.keyword).reverse();
-  return NextResponse.json({ items });
+  return NextResponse.json({ items: rows.map((r) => r.keyword) });
 });
 
 const bodySchema = z.object({ keyword: z.string().min(1).max(120) });
@@ -39,6 +38,18 @@ export const POST = withAuth(async ({ req, session }) => {
       set: { createdAt: Date.now() },
     })
     .run();
+  getSqlite()
+    .prepare(
+      `DELETE FROM search_history
+        WHERE user_id = ?
+          AND id NOT IN (
+            SELECT id FROM search_history
+             WHERE user_id = ?
+             ORDER BY created_at DESC, id DESC
+             LIMIT 50
+          )`,
+    )
+    .run(session.user.id, session.user.id);
   return NextResponse.json({ ok: true });
 });
 

@@ -20,9 +20,11 @@ export interface BootstrapResult {
   adminUsername: string;
 }
 
-/** 固定超管判定：用户名等于部署时配置的 MINGDRAMA_ADMIN_USERNAME 且角色为 admin */
+/** 固定超管判定：用户名等于部署时配置的 MINGDRAMA_ADMIN_USERNAME 且角色为 admin（大小写不敏感） */
 export function isFixedAdminUsername(username: string | null | undefined): boolean {
-  return Boolean(username) && username === getEnv().adminUsername;
+  const raw = username?.trim();
+  if (!raw) return false;
+  return raw.toLowerCase() === getEnv().adminUsername.trim().toLowerCase();
 }
 
 export async function bootstrapOnce(): Promise<BootstrapResult> {
@@ -40,11 +42,30 @@ export async function bootstrapOnce(): Promise<BootstrapResult> {
 async function doBootstrap(): Promise<BootstrapResult> {
   const env = getEnv();
   ensureDataDir();
-  getSqlite(); // 建库 + 迁移
+  const sqlite = getSqlite(); // 建库 + 迁移
+  // 历史库含大写用户名时做一次无冲突小写归一（Better Auth username 登录按小写查库）
+  sqlite
+    .prepare(
+      `UPDATE user
+          SET display_username = COALESCE(display_username, username),
+              username = LOWER(username)
+        WHERE username IS NOT NULL
+          AND username != LOWER(username)
+          AND NOT EXISTS (
+            SELECT 1 FROM user u2 WHERE u2.username = LOWER(user.username) AND u2.id != user.id
+          )`,
+    )
+    .run();
+  // 启动时清理过期会话与验证记录，控制表体积
+  const nowMs = Date.now();
+  sqlite.prepare("DELETE FROM session WHERE expires_at < ?").run(nowMs);
+  sqlite.prepare("DELETE FROM verification WHERE expires_at < ?").run(nowMs);
   seedDefaultConfig();
 
+  const rawAdmin = env.adminUsername.trim();
+  const normalizedAdmin = rawAdmin.toLowerCase();
   let adminCreated = false;
-  const found = await getDb().select().from(user).where(eq(user.username, env.adminUsername));
+  const found = await getDb().select().from(user).where(eq(user.username, normalizedAdmin));
   if (found.length === 0) {
     if (!env.adminPassword) {
       throw new Error(
@@ -53,14 +74,17 @@ async function doBootstrap(): Promise<BootstrapResult> {
     }
     const res = await authApi.signUpEmail({
       body: {
-        username: env.adminUsername,
+        username: normalizedAdmin,
         password: env.adminPassword,
         name: "阿明",
-        email: `${env.adminUsername}@users.mingdrama.local`,
+        email: `${normalizedAdmin}@users.mingdrama.local`,
       },
     });
     if (!res?.user?.id) throw new Error("超级管理员初始化失败：signUpUsername 未返回用户");
-    await getDb().update(user).set({ role: "admin" }).where(eq(user.id, res.user.id));
+    await getDb()
+      .update(user)
+      .set({ role: "admin", username: normalizedAdmin, displayUsername: rawAdmin })
+      .where(eq(user.id, res.user.id));
     adminCreated = true;
   } else {
     // 已存在则确保角色为 admin（幂等）
@@ -73,7 +97,7 @@ async function doBootstrap(): Promise<BootstrapResult> {
     const { seedFixedDemoData } = await import("./fixed-seed");
     await seedFixedDemoData();
   }
-  return { adminCreated, adminUsername: env.adminUsername };
+  return { adminCreated, adminUsername: normalizedAdmin };
 }
 
 export const DEFAULT_CONFIG: Record<string, unknown> = {

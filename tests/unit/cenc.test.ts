@@ -624,3 +624,62 @@ describe("解密进度回调", () => {
     expect(calls).toBeGreaterThan(1);
   });
 });
+
+describe("Phase 3 内存控峰与批量 Worker 解密", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("readBody 在声明 Content-Length 等于/大于/小于实际长度时均能正确返回完整字节", async () => {
+    const options: FixtureOptions = { tracks: twoTracks() };
+    const encrypted = buildCenc(options);
+    const twin = buildClearTwin(options);
+    const stream = () =>
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(encrypted.subarray(0, 120));
+          c.enqueue(encrypted.subarray(120));
+          c.close();
+        },
+      });
+
+    for (const declared of [encrypted.length, encrypted.length + 50, encrypted.length - 50]) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response(stream(), { headers: { "content-length": String(declared) } })),
+      );
+      const blob = await fetchEncryptedMedia("https://cdn.example/prealloc.mp4", KEY);
+      expect(new Uint8Array(await blob.arrayBuffer())).toEqual(twin);
+    }
+  });
+
+  it("非安全上下文有 Worker 时，decryptCencMp4 按批合并 postMessage 且结果逐字节一致", async () => {
+    vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto), subtle: undefined });
+    const postedBatches: boolean[] = [];
+    const fakeSelf = {
+      postMessage: (_msg: unknown) => {},
+      onmessage: null as ((e: { data: unknown }) => void) | null,
+    };
+    new Function("self", AES_CTR_WORKER_SOURCE)(fakeSelf);
+
+    class FakeBatchWorker {
+      onmessage: ((e: { data: { id: number; out?: ArrayBuffer; error?: string } }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      postMessage = (msg: { id: number; batch?: boolean }) => {
+        postedBatches.push(Boolean(msg.batch));
+        fakeSelf.postMessage = (reply: unknown) => {
+          queueMicrotask(() => this.onmessage?.({ data: reply as { id: number; out?: ArrayBuffer; error?: string } }));
+        };
+        fakeSelf.onmessage?.({ data: msg });
+      };
+      terminate = () => {};
+    }
+    vi.stubGlobal("Worker", FakeBatchWorker);
+
+    const options: FixtureOptions = { tracks: twoTracks().map(withSubs) }; // 17 个样本（<128）应合并为 1 次 postMessage
+    const encrypted = buildCenc(options);
+    const plain = await decryptCencMp4(encrypted, KEY);
+    expect(plain).toEqual(buildClearTwin(options));
+    expect(postedBatches).toEqual([true]);
+  });
+});

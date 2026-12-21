@@ -40,8 +40,9 @@ export function LoginClient({
         setBusy(false);
         return;
       }
-      // 登录成功：主题偏好本地预取,跳转来源页或首页
-      window.location.href = from && from.startsWith("/") ? from : "/";
+      // 登录成功：主题偏好本地预取,跳转来源页或首页（防 //evil.com 或 /\evil.com 开放重定向）
+      window.location.href =
+        from && from.startsWith("/") && !from.startsWith("//") && !from.startsWith("/\\") ? from : "/";
     } catch {
       setErr("网络错误,请重试");
       setBusy(false);

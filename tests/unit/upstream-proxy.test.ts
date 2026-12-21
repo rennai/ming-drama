@@ -2,6 +2,7 @@ import http from "node:http";
 import net from "node:net";
 import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readResponseBytesWithLimit, safePublicFetch } from "@/lib/safe-fetch";
 import { upstreamFetch } from "@/lib/upstream-proxy";
 
 function startTargetHttpServer(): Promise<{ port: number; close: () => Promise<void> }> {
@@ -16,6 +17,13 @@ function startTargetHttpServer(): Promise<{ port: number; close: () => Promise<v
           "set-cookie": ["a=1; Path=/", "b=2; Path=/"],
         });
         res.end(gz);
+        return;
+      }
+      if (url.pathname === "/gzip-bomb") {
+        // 17MB 全零高压缩比 gzip：压缩后很小，解压触发 maxOutputLength 上限
+        const bomb = gzipSync(Buffer.alloc(17 * 1024 * 1024));
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-encoding": "gzip" });
+        res.end(bomb);
         return;
       }
       res.writeHead(200, { "content-type": "text/plain" });
@@ -184,5 +192,38 @@ describe("upstreamFetch 可选代理出站", () => {
     expect(await res.json()).toEqual({ ok: true, via: "proxy" });
     expect(res.headers.getSetCookie()).toEqual(["a=1; Path=/", "b=2; Path=/"]);
     expect(socks.hits).toBe(1);
+  });
+
+  it("代理通道拒绝解压炸弹（maxOutputLength 超限）", async () => {
+    const target = await startTargetHttpServer();
+    closers.push(target.close);
+    const proxy = await startHttpProxy("u1:p1");
+    closers.push(proxy.close);
+
+    process.env.MINGDRAMA_UPSTREAM_PROXY = `http://u1:p1@127.0.0.1:${proxy.port}`;
+    await expect(upstreamFetch(`http://127.0.0.1:${target.port}/gzip-bomb`)).rejects.toThrow("WEB_RESPONSE_TOO_LARGE");
+  });
+
+  it("redirect: follow 时 302 跳转至内网 127.0.0.1 被 SSRF 校验拦截", async () => {
+    const mockFetch = vi.fn(async () =>
+      new Response(null, { status: 302, headers: { location: "http://127.0.0.1:8080/secret" } }),
+    );
+    vi.stubGlobal("fetch", mockFetch);
+    await expect(upstreamFetch("https://93.184.216.34/start")).rejects.toThrow("WEB_ADDRESS_REJECTED");
+    await expect(safePublicFetch("https://93.184.216.34/start")).rejects.toThrow("WEB_ADDRESS_REJECTED");
+  });
+
+  it("readResponseBytesWithLimit 流式累计超限时立即取消并报错", async () => {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(600));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    await expect(readResponseBytesWithLimit(new Response(stream), 1000)).rejects.toThrow("WEB_RESPONSE_TOO_LARGE");
+    expect(cancelled).toBe(true);
   });
 });

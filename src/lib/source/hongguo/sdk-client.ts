@@ -89,8 +89,21 @@ const STDERR_TAIL = 4096;
 const SERVICE_IDLE_MS = 5 * 60_000;
 const MIN_SERVICE_IDLE_MS = 60_000;
 const MAX_SERVICE_IDLE_MS = 3_600_000;
+const CHILD_OLD_SPACE_MB = 192;
 /** 发出终止信号后，服务进程这么多毫秒还没退就强杀（对齐上游 8.4 对它那层看护进程的加固） */
 const KILL_GRACE_MS = 2_000;
+
+/** 构建子进程环境变量：收紧 V8 堆上限以契合 2GB VPS */
+export function buildSpawnEnv(baseEnv: Record<string, string | undefined> = process.env): Record<string, string | undefined> {
+  const existing = baseEnv.NODE_OPTIONS?.trim();
+  const flag = `--max-old-space-size=${CHILD_OLD_SPACE_MB}`;
+  const nodeOptions = existing
+    ? existing.includes("--max-old-space-size=")
+      ? existing
+      : `${existing} ${flag}`
+    : flag;
+  return { ...baseEnv, NODE_OPTIONS: nodeOptions };
+}
 
 /** 解析外部签名服务闲置退出时长（默认 5 分钟，夹在 1–60 分钟之间） */
 export function resolveServiceIdleMs(): number {
@@ -103,7 +116,10 @@ export function resolveServiceIdleMs(): number {
 
 /** 测试里可替换的最小子进程形态 */
 export interface ChildLike {
-  stdin: { write(chunk: string | Uint8Array): boolean };
+  stdin: {
+    write(chunk: string | Uint8Array): boolean;
+    on?(event: "error", listener: (err: Error) => void): unknown;
+  };
   stdout: { on(event: "data", listener: (chunk: Buffer) => void): unknown };
   stderr: { on(event: "data", listener: (chunk: Buffer) => void): unknown };
   on(event: "exit", listener: (code: number | null, signal: string | null) => void): unknown;
@@ -168,11 +184,13 @@ function signerCacheDir(): string {
 export class SignerClient implements SdkClient {
   private child: ChildLike | null = null;
   private childFresh = false;
-  /** 我们主动杀掉的那个进程：它退出是预期内的，不当作异常上报 */
-  private killed: ChildLike | null = null;
+  /** 每个子进程实例的退出/主动终止状态（独立隔离，防止替换竞态） */
+  private readonly childStates = new WeakMap<ChildLike, { exited: boolean; killed: boolean }>();
   private nextId = 1;
-  private readonly waiting = new Map<number, { resolve: (reply: Reply) => void; reject: (error: Error) => void }>();
-  private stdoutRemainder = "";
+  private readonly waiting = new Map<
+    number,
+    { child: ChildLike; resolve: (reply: Reply) => void; reject: (error: Error) => void }
+  >();
   private stderrTail = "";
   private chain: Promise<unknown> = Promise.resolve();
   private failStreak = 0;
@@ -238,11 +256,13 @@ export class SignerClient implements SdkClient {
    * 过了宽限期还没退就强杀。之后下次请求会重新拉起。
    */
   private end(child: ChildLike): void {
-    this.killed = child;
+    const state = this.childStates.get(child);
+    if (state) state.killed = true;
+    // 立即摘除当前槽位，防止排队中的后续请求继续写进正在终止的旧进程
+    if (this.child === child) this.child = null;
     child.kill();
     const force = setTimeout(() => {
-      // 它已经退出（或已经被换掉）时，this.child 不再是它
-      if (this.child === child) child.kill("SIGKILL");
+      if (!state?.exited) child.kill("SIGKILL");
     }, KILL_GRACE_MS);
     force.unref?.();
   }
@@ -357,35 +377,48 @@ export class SignerClient implements SdkClient {
   private ensureChild(): ChildLike {
     if (this.child) return this.child;
     const child = this.spawnChild(this.entry, this.cacheDir, this.idleMs);
+    const state = { exited: false, killed: false };
+    this.childStates.set(child, state);
     this.child = child;
     this.childFresh = true;
     this.stderrTail = "";
-    child.stdout.on("data", (chunk: Buffer) => this.onStdout(chunk));
+    // 局部半行缓冲：防止旧进程残余输出污染后续新拉起的子进程
+    let stdoutRemainder = "";
+    child.stdin.on?.("error", () => {});
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (this.child !== child) return;
+      stdoutRemainder = this.onStdout(child, stdoutRemainder, chunk);
+    });
     child.stderr.on("data", (chunk: Buffer) => {
+      if (this.child !== child && state.killed) return;
       this.stderrTail = (this.stderrTail + chunk.toString("utf8")).slice(-STDERR_TAIL);
     });
     child.on("exit", (code) => {
-      if (this.child !== child) return;
-      this.child = null;
-      const pending = [...this.waiting.values()];
-      this.waiting.clear();
+      state.exited = true;
+      if (this.child === child) this.child = null;
+      const pending: Array<{ resolve: (reply: Reply) => void; reject: (error: Error) => void }> = [];
+      for (const [id, waiter] of this.waiting.entries()) {
+        if (waiter.child === child) {
+          this.waiting.delete(id);
+          pending.push(waiter);
+        }
+      }
       // 不是我们杀的、也不是它自己正常收尾：多半一启动就退出了。把它最后的话写进服务器日志，否则只在接口的失败原因里留一句
-      if (code !== 0 && this.killed !== child) {
+      if (code !== 0 && !state.killed) {
         console.error(
           `[sdk-signer] 服务进程异常退出（退出码 ${code ?? "未知"}），${pending.length} 个等待中的请求已失败。它的最后输出：\n${this.stderrTail.trim() || "(没有输出)"}`,
         );
       }
-      this.killed = null;
       for (const waiter of pending) waiter.reject(new SdkClientError("SDK_EXITED"));
     });
     return child;
   }
 
-  private onStdout(chunk: Buffer): void {
-    this.stdoutRemainder += chunk.toString("utf8");
+  private onStdout(child: ChildLike, remainder: string, chunk: Buffer): string {
+    const merged = remainder + chunk.toString("utf8");
     // 末尾可能是半行，留到下次
-    const lines = this.stdoutRemainder.split("\n");
-    this.stdoutRemainder = lines.pop() ?? "";
+    const lines = merged.split("\n");
+    const nextRemainder = lines.pop() ?? "";
     for (const line of lines) {
       const text = line.trim();
       if (!text) continue;
@@ -397,14 +430,19 @@ export class SignerClient implements SdkClient {
       }
       const id: number | undefined = reply.id;
       const pending = typeof id === "number" ? this.waiting.get(id) : undefined;
-      if (id === undefined || !pending) continue;
+      if (id === undefined || !pending || pending.child !== child) continue;
       this.waiting.delete(id);
       pending.resolve(reply);
     }
+    return nextRemainder;
   }
 
   private ask(child: ChildLike, id: number, request: Record<string, unknown>, timeoutMs: number): Promise<Reply> {
     return new Promise<Reply>((resolve, reject) => {
+      if (this.childStates.get(child)?.exited) {
+        reject(new SdkClientError("SDK_EXITED"));
+        return;
+      }
       const timer = setTimeout(() => {
         this.waiting.delete(id);
         // 卡死的服务进程直接换掉：结束它之后，下一个请求会重新拉起
@@ -412,6 +450,7 @@ export class SignerClient implements SdkClient {
         reject(new SdkClientError("SDK_TIMEOUT"));
       }, timeoutMs);
       this.waiting.set(id, {
+        child,
         resolve: (reply) => {
           clearTimeout(timer);
           resolve(reply);
@@ -421,7 +460,13 @@ export class SignerClient implements SdkClient {
           reject(error);
         },
       });
-      child.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
+      try {
+        child.stdin.write(`${JSON.stringify({ id, ...request })}\n`);
+      } catch {
+        this.waiting.delete(id);
+        clearTimeout(timer);
+        reject(new SdkClientError("SDK_EXITED"));
+      }
     });
   }
 }
@@ -429,7 +474,9 @@ export class SignerClient implements SdkClient {
 function defaultSpawn(entry: string, cacheDir: string, idleMs: number): ChildLike {
   const child = spawn(process.execPath, [entry, "--cache", cacheDir, "--idle-ms", String(idleMs)], {
     stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, ...buildSpawnEnv() },
   });
+  child.stdin?.on("error", () => {});
   return {
     stdin: child.stdin!,
     stdout: child.stdout!,

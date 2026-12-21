@@ -49,7 +49,11 @@ export const favorites = sqliteTable(
     tags: text("tags").notNull().default(""),
     createdAt: integer("created_at").notNull(),
   },
-  (t) => [uniqueIndex("favorites_user_series").on(t.userId, t.seriesId, t.source)],
+  (t) => [
+    uniqueIndex("favorites_user_series").on(t.userId, t.seriesId, t.source),
+    index("favorites_user_created").on(t.userId, t.createdAt),
+    index("favorites_user_date").on(t.userId, t.publicDate),
+  ],
 );
 
 /** 播放偏好：按用户一行，JSON 打包低频小字段 */
@@ -91,7 +95,10 @@ export const downloadHistory = sqliteTable(
     reason: text("reason"),
     createdAt: integer("created_at").notNull(),
   },
-  (t) => [index("download_history_user_time").on(t.userId, t.createdAt)],
+  (t) => [
+    index("download_history_user_time").on(t.userId, t.createdAt),
+    index("download_history_user_series").on(t.userId, t.seriesId),
+  ],
 );
 
 /** 系统配置：键值 JSON */
@@ -114,5 +121,4 @@ export const inviteCodes = sqliteTable(
     disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
   },
-  (t) => [index("invite_codes_code").on(t.code)],
 );

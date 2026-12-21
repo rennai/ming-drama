@@ -16,7 +16,8 @@ import type { CalendarData, CalendarDay } from "@/lib/source/types";
  */
 const noPublicDateCache = new TtlCache<true>(30 * 60_000, 256);
 export const GET = withAuth(async ({ req, session }) => {
-  const month = req.nextUrl.searchParams.get("month") ?? currentMonth();
+  const rawMonth = req.nextUrl.searchParams.get("month");
+  const month = rawMonth && /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : currentMonth();
   const rows = getDb()
     .select()
     .from(favorites)
@@ -48,8 +49,10 @@ export const GET = withAuth(async ({ req, session }) => {
   }
   const dayMap = new Map<string, string[]>();
   const pending: string[] = [];
-  // 两阶段：先受限并发（并发 2）补齐缺失日期（负缓存跳过已确认无日期的剧，遇风控即熔断本轮），再按月分组
-  const missing = rows.filter((r) => !r.publicDate && !noPublicDateCache.peek(`${r.source}:${r.seriesId}`));
+  // 两阶段：先受限并发（并发 2）补齐缺失日期（跳过无日期的非红果源与负缓存，单次上限 20 部，遇风控即熔断本轮），再按月分组
+  const missing = rows
+    .filter((r) => r.source === "hongguo" && !r.publicDate && !noPublicDateCache.peek(`${r.source}:${r.seriesId}`))
+    .slice(0, 20);
   let cursor = 0;
   let riskBlocked = false;
   await Promise.all(
@@ -89,8 +92,7 @@ export const GET = withAuth(async ({ req, session }) => {
     dayMap.set(date.slice(8), list);
   }
   for (const r of rows) {
-    const has = Array.from(dayMap.values()).some((ids) => ids.includes(r.seriesId));
-    if (!has) pending.push(r.title || r.seriesId);
+    if (!r.publicDate) pending.push(r.title || r.seriesId);
   }
   const days: CalendarDay[] = Array.from(dayMap.entries())
     .map(([day, ids]) => ({ day, seriesIds: ids }))

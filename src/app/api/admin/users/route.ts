@@ -59,20 +59,31 @@ export const POST = withAuth(
     const parsed = createSchema.safeParse(raw);
     if (!parsed.success) return jsonError("INVALID_PARAMS", "参数不合法（用户名 2–32 位字母数字，密码至少 8 位）", 400);
     const { username, name, password } = parsed.data;
+    const normalized = username.toLowerCase();
     try {
       const res = await authApi.createUser({
         body: {
-          email: `${username}@users.mingdrama.local`,
+          email: `${normalized}@users.mingdrama.local`,
           name,
           password,
           role: "user",
         },
         headers: req.headers,
       });
-      // username 插件只钩 /sign-up/email；admin createUser 需手动补 username 列
-      getDb().update(user).set({ username }).where(eq(user.id, res!.user!.id)).run();
+      // username 插件只钩 /sign-up/email；admin createUser 需手动补 username（小写）与 displayUsername
+      getDb()
+        .update(user)
+        .set({ username: normalized, displayUsername: username })
+        .where(eq(user.id, res!.user!.id))
+        .run();
       return NextResponse.json({
-        user: { id: res!.user!.id, name: res!.user!.name, username, role: "user" },
+        user: {
+          id: res!.user!.id,
+          name: res!.user!.name,
+          username: normalized,
+          displayUsername: username,
+          role: "user",
+        },
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : "创建失败";

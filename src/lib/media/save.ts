@@ -9,11 +9,21 @@ export interface SaveTarget {
   backupUrl?: string;
 }
 
+export interface SaveMediaOptions {
+  signal?: AbortSignal;
+  revokeDelayMs?: number;
+}
+
 /**
  * 触发浏览器保存一集（播放页与详情页共用，行为规格 §13.5）。
  * 成功返回 null，失败返回给用户看的原因。onProgress 只在解密时收到 0–100。
  */
-export async function saveMedia(target: SaveTarget, onProgress?: (percent: number) => void): Promise<string | null> {
+export async function saveMedia(
+  target: SaveTarget,
+  onProgress?: (percent: number) => void,
+  opts?: SaveMediaOptions,
+): Promise<string | null> {
+  if (opts?.signal?.aborted) return "已取消";
   let href = target.url;
   let objectUrl = "";
   if (target.key) {
@@ -22,13 +32,22 @@ export async function saveMedia(target: SaveTarget, onProgress?: (percent: numbe
     try {
       const file = await fetchEncryptedMedia(target.url, key, {
         backupUrl: target.backupUrl,
+        signal: opts?.signal,
         onProgress: (ratio) => onProgress?.(Math.round(ratio * 100)),
       });
+      if (opts?.signal?.aborted) return "已取消";
       objectUrl = URL.createObjectURL(file);
       href = objectUrl;
     } catch (error) {
+      if (opts?.signal?.aborted || (error as { name?: string })?.name === "AbortError") {
+        return "已取消";
+      }
       return describeMediaError(error);
     }
+  }
+  if (opts?.signal?.aborted) {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    return "已取消";
   }
   const anchor = document.createElement("a");
   anchor.href = href;
@@ -37,6 +56,6 @@ export async function saveMedia(target: SaveTarget, onProgress?: (percent: numbe
   anchor.click();
   anchor.remove();
   // 等浏览器开始读取之后再释放 Blob 地址
-  if (objectUrl) window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+  if (objectUrl) window.setTimeout(() => URL.revokeObjectURL(objectUrl), opts?.revokeDelayMs ?? 60_000);
   return null;
 }
