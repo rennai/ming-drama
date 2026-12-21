@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
+### 新增
+- 云端配对电视投屏接收端 `/tv`（隐藏路由，与播放页同套全屏黑底主题）：电视浏览器直开，用同账号登录后自动注册并以配对码绑定；电视端独立直连 CDN 拉流（加密流走软解高清）与自动连播，手机下发指令后可锁屏/切出；服务器仅中转控制信令（纯内存、按 userId 严格隔离），零视频流量。信令中枢 `src/lib/tv-cast.ts`：设备注册/保活/配对码与播放态上报，遥控命令队列（load/play/pause/seek/speed/quality/volume/stop），SSE 实时推送 + 增量拉取兜底；新增 API `/api/tv/devices`、`/api/tv/devices/[id]`、`/api/tv/devices/[id]/command`、`/api/tv/devices/[id]/stream`。
+- 播放页投屏抽屉（`cast-sheet`）：探测 AirPlay / W3C RemotePlayback 原生投屏一键发起；直链复制供 DLNA 等外部播放器使用；加密流/软解档自动降级明文直链，仅加密无明文时提示走系统屏幕镜像兜底。
+- 播放页红果同款窄屏布局：顶栏「< 第X集」+ 投屏/倍速/「更多（`⋮`）」抽屉（`more-sheet` 承载清晰度、横竖屏 90° 旋转、收藏/下载/详情）；左下剧名直达详情与可展开简介；右下精简收藏/下载轨；底部固定「选集」胶囊 + 清屏全屏按钮；手势改为单击暂停/播放、长按临时 2×。
+- 软解自动播放策略处理：浏览器拦截有声自动播放时自动降级静音起播，`MediaEvents` 新增 `autoplayMuted` 回调供页面提示「点按恢复声音」，`MediaControls` 新增 `resumeAudio` / `isAudioSuspended`；电视端同协议提示。
+
+### 测试
+- 新增单测 `cast.test.ts`（投屏能力探测/直链降级）、`tv-cast.test.ts`（信令中枢注册/配对/命令队列）；e2e `tv-cast.spec.ts`（注册/配对/命令/SSE）与 `play.spec.ts` 红果布局断言同步更新。
+
 ## [0.8.0] - 2026-12-21
 
 ### 新增
