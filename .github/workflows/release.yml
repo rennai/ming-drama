@@ -96,16 +96,22 @@ jobs:
           # latest=auto：semver 标签自动加 latest，预发布（含 -）不加；替代 type=raw 避免与默认 latest 重复
           flavor: latest=auto
 
-      - name: Build image tarball (docker archive) for vulnerability scan
+      - name: Build image (docker archive for scan + push by digest)
         id: build
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ matrix.platform }}
           provenance: false
-          # 必须用 docker 归档（含 manifest.json）：Trivy --input 不认 buildx 的 OCI tar（aquasecurity/trivy#5775 尚未支持），v0.8.0/v0.9.0 首发即败于此
-          outputs: type=docker,dest=${{ runner.temp }}/image.tar
           labels: ${{ steps.meta.outputs.labels }}
+          # 单次构建双导出（buildx v0.14+ 多 exporter）：docker 归档（含 manifest.json）供 Trivy 离线扫描
+          # —— Trivy --input 不认 buildx 的 OCI tar（aquasecurity/trivy#5775 未支持）；
+          # 同时按 digest 直推 GHCR。v0.8.0/v0.9.0 首发即败于「构建两次再比对 digest」：
+          # no-cache-filters 强制 runner 阶段重建，两次执行时间戳不同、digest 必然不一致。
+          # 镜像仅以不可变 digest 存在、无任何标签，merge 任务扫描通过后才打 semver 标签。
+          outputs: |
+            type=docker,dest=${{ runner.temp }}/image.tar
+            type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=build-${{ env.PLATFORM_PAIR }}
           cache-to: type=gha,mode=max,scope=build-${{ env.PLATFORM_PAIR }}
           # runner 层含 apt 安全补丁升级，层输入不变会被 gha 缓存冻结导致补丁失效，每次构建强制重建该阶段
@@ -122,34 +128,17 @@ jobs:
           vuln-type: os,library
           severity: HIGH,CRITICAL
 
-      - name: Push verified image by digest to GHCR
-        id: push
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          provenance: false
-          labels: ${{ steps.meta.outputs.labels }}
-          outputs: type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=build-${{ env.PLATFORM_PAIR }}
-
-      - name: Verify digest consistency and export
+      - name: Verify digest and export
         shell: bash
         run: |
-          SCAN_DIGEST="${{ steps.build.outputs.digest }}"
-          # docker/tar exporter 同样会在 metadata 里输出 containerimage.digest（docker/build-push-action#464）；
-          # docker 归档内无 index.json，拿不到可对比的 manifest digest，为空时直接报错而非误判不一致
-          if [ -z "$SCAN_DIGEST" ]; then
-            echo "构建步骤未输出 digest（docker exporter 应含 containerimage.digest），无法校验一致性"
-            exit 1
-          fi
-          PUSH_DIGEST="${{ steps.push.outputs.digest }}"
-          if [ "$SCAN_DIGEST" != "$PUSH_DIGEST" ]; then
-            echo "扫描产物 digest ($SCAN_DIGEST) 与推送 digest ($PUSH_DIGEST) 不一致"
+          # 单次构建双导出，扫描产物与推送镜像天然一致；digest 来自同一 metadata 的 containerimage.digest
+          DIGEST="${{ steps.build.outputs.digest }}"
+          if [ -z "$DIGEST" ]; then
+            echo "构建步骤未输出 digest（应含 containerimage.digest）"
             exit 1
           fi
           mkdir -p "${{ runner.temp }}/digests"
-          touch "${{ runner.temp }}/digests/${PUSH_DIGEST#sha256:}"
+          touch "${{ runner.temp }}/digests/${DIGEST#sha256:}"
 
       - name: Upload digest
         uses: actions/upload-artifact@v7

@@ -12,6 +12,9 @@
 - 播放页红果同款窄屏布局：顶栏「< 第X集」+ 投屏/倍速/「更多（`⋮`）」抽屉（`more-sheet` 承载清晰度、横竖屏 90° 旋转、收藏/下载/详情）；左下剧名直达详情与可展开简介；右下精简收藏/下载轨；底部固定「选集」胶囊 + 清屏全屏按钮；手势改为单击暂停/播放、长按临时 2×。
 - 软解自动播放策略处理：浏览器拦截有声自动播放时自动降级静音起播，`MediaEvents` 新增 `autoplayMuted` 回调供页面提示「点按恢复声音」，`MediaControls` 新增 `resumeAudio` / `isAudioSuspended`；电视端同协议提示。
 
+### 变更
+- 发版流水线镜像改单次构建双导出（buildx 多 exporter）：同时产出 docker 归档供 Trivy 离线扫描、按不可变 digest 直推 GHCR，扫描通过后由 merge 任务才打 semver 标签。修复 v0.8.0/v0.9.0 首发即败的两个问题：Trivy `--input` 不认 buildx 的 OCI tar（aquasecurity/trivy#5775 未支持，改用 docker 归档）；「构建两次再比对 digest」因 `no-cache-filters` 强制 runner 阶段重建、两次执行时间戳不同而必然不一致，不再可行。
+
 ### 测试
 - 新增单测 `cast.test.ts`（投屏能力探测/直链降级）、`tv-cast.test.ts`（信令中枢注册/配对/命令队列）；e2e `tv-cast.spec.ts`（注册/配对/命令/SSE）与 `play.spec.ts` 红果布局断言同步更新。
 
