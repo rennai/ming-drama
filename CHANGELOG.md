@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-21
+
+### 新增
+- 逐跳 SSRF 安全校验取源 `safePublicFetch`（`src/lib/safe-fetch.ts`）：固定 `redirect: "manual"`，首跳与每一跳 3xx 目标都过 `assertPublicHttpUrl` 公网校验，杜绝重定向绕过；媒体代理、苹果 CMS 与自定义源统一接入，代理接口支持 Range 透传（断点续播/拖动不整段回源）。
+- 媒体代理并发限制：同实例最多 2 路在流转发，超限返回 `PROXY_BUSY`（503），防止多端同时拖动打满上游。
+- 播放器键盘快捷键（`src/lib/media/shortcuts.ts`）：空格播放/暂停、←→ 快退/快进、↑↓ 音量、`-`/`=` 倍速、F 全屏、P 画中画、M 静音；绑定可解析别名（驼峰/短横线），播放页接入。
+- 注册防刷：IP 维度注册节流（429 返回 `retryAfterSec`）；邀请码在建号前原子预占使用数（失败自动回退），杜绝并发复用同一次邀请码；用户名 trim + 小写归一查重。
+- 批量检查更新重构：按剧名主干/续作归组只查每组季号最高的一季（同级取集数多者），跨用户 5 分钟 TTL 缓存（固定数据模式跳过）、单轮上限 30 部，支持 `(source, seriesId)` 精确对；历史页与收藏日历同步收敛。
+- 迁移 0007：`invite_codes`、`download_history(user,series)`、`favorites(user,created_at/public_date)`、`session(expires_at)` 常用查询补索引。
+
+### 性能
+- 软解 CENC AES-CTR 提速：worker 内改查表法原地解密（`aesCtr64InPlace`），消除逐 16 字节块的对象分配与拷贝，长片软解 CPU 占用下降。
+
+### 变更
+- CI 矩阵缓存 scope 改用 `PLATFORM_PAIR`（平台串斜杠替换），避免多 job scope 冲突；Release 流水线漏洞扫描改产 OCI tarball（`provenance=false`）供 Trivy 离线扫描，并在推送前校验扫描/推送两阶段 digest 一致，防止扫过的镜像与推上 GHCR 的不一致。
+
 ## [0.7.0] - 2026-12-20
 
 ### 新增
