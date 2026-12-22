@@ -41,6 +41,7 @@ import {
   type CastConnectionState,
   type CastSupport,
 } from "@/lib/media/cast";
+import { isLandscapeVideo, lockScreenLandscape, unlockScreenOrientation } from "@/lib/media/orientation";
 import type { TvCommandPayload, TvDeviceSummary, TvPlaybackStatus } from "@/lib/tv-cast";
 
 /**
@@ -283,8 +284,11 @@ export default function PlayPage() {
     key: seriesKey,
     value: getSeriesPlayPref(seriesKey).landscape ?? false,
   }));
-  const landscape =
+  const manualLandscape =
     landscapeState.key === seriesKey ? landscapeState.value : (getSeriesPlayPref(seriesKey).landscape ?? false);
+  const [autoLandscape, setAutoLandscape] = useState(false);
+  const landscape = manualLandscape || autoLandscape;
+  const orientationLockedRef = useRef(false);
 
   const [ui, setUi] = useState(true);
   const [uiPulse, setUiPulse] = useState(0);
@@ -793,15 +797,28 @@ export default function PlayPage() {
   // 离开播放页：清预解密槽（立即 revoke Blob URL + 中止进行中的预取），防泄漏与误 revoke
   useEffect(() => () => discardPredecrypted(), []);
 
-  // 全屏状态同步（含移动端清屏全屏退出同步）
+  // 全屏状态同步（含移动端清屏全屏退出与自动横屏复位）
   useEffect(() => {
     const onFs = () => {
       const active = Boolean(document.fullscreenElement);
       setIsFs(active);
-      if (!active) setCleanScreen(false);
+      if (!active) {
+        setCleanScreen(false);
+        setAutoLandscape(false);
+        if (orientationLockedRef.current) {
+          orientationLockedRef.current = false;
+          unlockScreenOrientation();
+        }
+      }
     };
     document.addEventListener("fullscreenchange", onFs);
-    return () => document.removeEventListener("fullscreenchange", onFs);
+    return () => {
+      document.removeEventListener("fullscreenchange", onFs);
+      if (orientationLockedRef.current) {
+        orientationLockedRef.current = false;
+        unlockScreenOrientation();
+      }
+    };
   }, []);
 
   // 投屏能力探测与无线投屏连接态订阅
@@ -2208,14 +2225,38 @@ export default function PlayPage() {
     const next = !cleanScreen;
     setCleanScreen(next);
     if (next) {
-      playpageRef.current?.requestFullscreen?.().catch(() => {});
-    } else if (document.fullscreenElement) {
-      document.exitFullscreen?.().catch(() => {});
+      const shouldRotate = isNarrow() && !activeTvId && isLandscapeVideo(videoRef.current, link);
+      if (shouldRotate && !manualLandscape) setAutoLandscape(true);
+      // 对外层 .bodyplay 发起全屏，让 .playpage.landscape 在不支持方向锁的浏览器里仍可按容器查询正常旋转 90°
+      const fsTarget = playpageRef.current?.parentElement ?? playpageRef.current;
+      const req = fsTarget?.requestFullscreen?.();
+      if (req && typeof req.then === "function") {
+        req
+          .then(() => {
+            if (!shouldRotate && !(isNarrow() && manualLandscape)) return;
+            void lockScreenLandscape().then((locked) => {
+              if (!locked) return;
+              if (document.fullscreenElement) orientationLockedRef.current = true;
+              else unlockScreenOrientation();
+            });
+          })
+          .catch(() => {});
+      }
+    } else {
+      setAutoLandscape(false);
+      if (orientationLockedRef.current) {
+        orientationLockedRef.current = false;
+        unlockScreenOrientation();
+      }
+      if (document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
     }
-  }, [cleanScreen]);
+  }, [cleanScreen, isNarrow, activeTvId, link, manualLandscape]);
 
   const setLandscapeMode = useCallback(
     (next: boolean) => {
+      setAutoLandscape(false);
       patchSeriesPlayPref(seriesKey, { landscape: next });
       setLandscapeState({ key: seriesKey, value: next });
       flashHud(next ? "已切换横屏" : "已恢复竖屏", 900);
@@ -2699,15 +2740,14 @@ export default function PlayPage() {
                   onPointerUp={stopProp}
                 >
                   <div className="pvinfo">
-                    {(activeTvId || castState !== "disconnected") && (
+                    {/* 仅在已连上电视/无线目标时展示：iOS Safari 未开电视时也可能误报 remote.state === "connecting" */}
+                    {isAnyCastActive && (
                       <button type="button" className="pvcast-pill" onClick={openCastSheet}>
                         <Ic n="cast" s={12} />
                         <span>
                           {activeTvId
                             ? `已投屏至「${activeTvDevice?.name ?? "客厅电视"}」· 遥控`
-                            : castState === "connected"
-                              ? "正在投屏 · 管理"
-                              : "正在连接电视…"}
+                            : "正在投屏 · 管理"}
                         </span>
                       </button>
                     )}
