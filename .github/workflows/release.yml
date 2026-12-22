@@ -55,24 +55,10 @@ jobs:
         run: pnpm audit --prod --audit-level=high
 
   build:
-    name: Build & Scan (${{ matrix.platform }})
+    name: Build & Scan (linux/amd64)
     needs: gate
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     steps:
-      - name: Prepare platform pair
-        shell: bash
-        run: |
-          platform="${{ matrix.platform }}"
-          echo "PLATFORM_PAIR=${platform//\//-}" >> "$GITHUB_ENV"
-
       - uses: actions/checkout@v7
 
       - uses: docker/setup-buildx-action@v4
@@ -101,10 +87,10 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: ${{ matrix.platform }}
+          platforms: linux/amd64
           provenance: false
           labels: ${{ steps.meta.outputs.labels }}
-          # 单次构建双导出（buildx v0.14+ 多 exporter）：docker 归档（含 manifest.json）供 Trivy 离线扫描
+          # 单次构建双导出（buildx v0.14+ 多 exporter）：docker 归档（含 manifest.json）供 Trivy 离线扫描（linux/amd64 单架构发版，见决策 #77）
           # —— Trivy --input 不认 buildx 的 OCI tar（aquasecurity/trivy#5775 未支持）；
           # 同时按 digest 直推 GHCR。v0.8.0/v0.9.0 首发即败于「构建两次再比对 digest」：
           # no-cache-filters 强制 runner 阶段重建，两次执行时间戳不同、digest 必然不一致。
@@ -112,8 +98,8 @@ jobs:
           outputs: |
             type=docker,dest=${{ runner.temp }}/image.tar
             type=image,name=${{ env.REGISTRY_IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=build-${{ env.PLATFORM_PAIR }}
-          cache-to: type=gha,mode=max,scope=build-${{ env.PLATFORM_PAIR }}
+          cache-from: type=gha,scope=build-linux-amd64
+          cache-to: type=gha,mode=max,scope=build-linux-amd64
           # runner 层含 apt 安全补丁升级，层输入不变会被 gha 缓存冻结导致补丁失效，每次构建强制重建该阶段
           no-cache-filters: |
             runner
@@ -143,19 +129,19 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@v7
         with:
-          name: digests-${{ env.PLATFORM_PAIR }}
+          name: digests-linux-amd64
           path: ${{ runner.temp }}/digests/*
           if-no-files-found: error
           retention-days: 1
 
   merge:
-    name: Publish Multi-Arch Manifest
+    name: Tag & Publish Image
     needs: build
     runs-on: ubuntu-24.04
     outputs:
       digest: ${{ steps.manifest.outputs.digest }}
     steps:
-      - name: Download per-platform digests
+      - name: Download image digest
         uses: actions/download-artifact@v8
         with:
           path: ${{ runner.temp }}/digests
@@ -183,7 +169,7 @@ jobs:
           # latest=auto：semver 标签自动加 latest，预发布（含 -）不加；替代 type=raw 避免与默认 latest 重复
           flavor: latest=auto
 
-      - name: Create multi-arch manifest list and push
+      - name: Create image manifest and push tags
         id: manifest
         shell: bash
         working-directory: ${{ runner.temp }}/digests
@@ -204,7 +190,7 @@ jobs:
           fi
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
-      - name: Inspect multi-arch image
+      - name: Inspect published image
         shell: bash
         run: docker buildx imagetools inspect "${{ env.REGISTRY_IMAGE }}:${{ steps.meta.outputs.version }}"
 
@@ -237,10 +223,10 @@ jobs:
             cat <<EOF
           ---
 
-          ### 容器镜像（\`linux/amd64\` × \`linux/arm64\` 多架构 manifest list）
+          ### 容器镜像（\`linux/amd64\`）
 
-          - 标签拉取：\`docker pull ${IMAGE_LOWER}:${VER}\`（Docker 按主机架构自动匹配）
-          - 不可变 Digest（manifest list）：\`${IMAGE_LOWER}@${DIGEST}\`
+          - 标签拉取：\`docker pull ${IMAGE_LOWER}:${VER}\`
+          - 不可变 Digest：\`${IMAGE_LOWER}@${DIGEST}\`
 
           \`\`\`bash
           MINGDRAMA_TAG=${VER} docker compose -f compose.prod.yaml pull

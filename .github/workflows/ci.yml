@@ -45,23 +45,9 @@ jobs:
         run: pnpm audit --prod --audit-level=high
 
   docker-build:
-    name: Docker Build Check (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: linux/amd64
-            runner: ubuntu-24.04
-          - platform: linux/arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
+    name: Docker Build Check (linux/amd64)
+    runs-on: ubuntu-24.04
     steps:
-      - name: Prepare platform pair
-        shell: bash
-        run: |
-          platform="${{ matrix.platform }}"
-          echo "PLATFORM_PAIR=${platform//\//-}" >> "$GITHUB_ENV"
-
       - uses: actions/checkout@v7
 
       - uses: docker/setup-buildx-action@v4
@@ -70,7 +56,7 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-          platforms: ${{ matrix.platform }}
+          platforms: linux/amd64
           push: false
-          cache-from: type=gha,scope=docker-build-${{ env.PLATFORM_PAIR }}
-          cache-to: type=gha,mode=max,scope=docker-build-${{ env.PLATFORM_PAIR }}
+          cache-from: type=gha,scope=docker-build-linux-amd64
+          cache-to: type=gha,mode=max,scope=docker-build-linux-amd64

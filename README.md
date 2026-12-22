@@ -73,7 +73,7 @@ node scripts/generate-icons.mjs  # 重新生成应用图标
 
 ### 方式 A：使用 GitHub Container Registry 预构建镜像（推荐）
 
-镜像由 GitHub Actions 自动构建发布至 `ghcr.io/rennai/ming-drama`（`linux/amd64` 与 `linux/arm64` 多架构 manifest list，纯 MIT 洁净镜像，Docker 按主机架构自动匹配）：
+镜像由 GitHub Actions 自动构建发布至 `ghcr.io/rennai/ming-drama`（`linux/amd64` 单架构，纯 MIT 洁净镜像；ARM64 主机需自行源码构建）：
 
 ```bash
 export MINGDRAMA_BETTER_AUTH_SECRET=$(openssl rand -base64 32)

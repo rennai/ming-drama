@@ -15,7 +15,7 @@
 
 - **服务器零视频流量**：视频流由浏览器直接从上游 CDN 拉取（加密流亦在浏览器端本地解密），服务器仅处理登录鉴权、元数据抓取与 SQLite 读写。
 - **配置要求**：`1 核 1G` 即可运行，推荐 **`2 核 2G`**；带宽 `3Mbps` 即可支撑数十人日常浏览。
-- **架构与系统**：预构建镜像 `ghcr.io/rennai/ming-drama` 为 **`linux/amd64` 与 `linux/arm64` 双架构**（多架构 manifest list，`docker pull` 按主机架构自动匹配，x86 与 ARM64 服务器均可直接使用[方式一](#方式一docker-compose--ghcr-预构建镜像推荐)）。
+- **架构与系统**：预构建镜像 `ghcr.io/rennai/ming-drama` 为 **`linux/amd64` 单架构**（x86 服务器可直接使用[方式一](#方式一docker-compose--ghcr-预构建镜像推荐)；ARM64 服务器需按[方式三](#方式三从源码构建或无-docker-运行)自行源码构建）。
 - **网络要求**：服务器需具备访问上游短剧网站（HTTPS）的出站能力；若服务器出口无法直连上游或触发风控（如 `__ac_nonce` 挑战），可通过可选环境变量 `MINGDRAMA_UPSTREAM_PROXY` 指定 HTTP/HTTPS/SOCKS5 出站代理（仅作用于取源，视频 CDN 仍由浏览器直连）。
 
 ---

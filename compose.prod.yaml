@@ -1,4 +1,4 @@
-# MingDrama 生产部署配置（直接拉取 GitHub Container Registry 预构建镜像，linux/amd64 与 linux/arm64 多架构）
+# MingDrama 生产部署配置（直接拉取 GitHub Container Registry 预构建镜像，linux/amd64 单架构）
 # 用法：
 #   1. 准备 .env（参考 .env.example，并设 MINGDRAMA_BASE_URL=https://你的域名）
 #   2. 拉取并启动：
