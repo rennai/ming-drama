@@ -2,7 +2,16 @@
 
 本文件记录 MingDrama（小明短剧）的版本变更，遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本 2.0.0](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.10.0] - 2026-12-22
+
+### 新增
+- 播放页清屏全屏自动横屏：窄屏设备清屏全屏时若当前视频为横屏（优先取已就绪 `<video>` 渲染尺寸、回退当前档位元信息，`src/lib/media/orientation.ts`）且未手动开横屏，自动进入横屏布局并尝试 Screen Orientation API 锁定横屏（全屏目标改为外层 `.bodyplay`，不支持方向锁的浏览器仍按容器查询旋转 90°）；退出全屏/清屏复位时自动解锁方向，手动横屏切换优先并清除自动态。新增单测 `orientation.test.ts`（横竖屏判定优先级与档位回退）。
+
+### 修复
+- 播放页投屏状态胶囊误报：iOS Safari 未连接电视时 `remote.state === "connecting"` 也会误报，胶囊展示条件改为仅在已连上电视/无线投屏目标（`isAnyCastActive`）时展示，不再出现「正在连接电视…」假状态。
+
+### 变更
+- 发版镜像回归单架构 `linux/amd64`（部分推翻 #76 双架构方案）：Release 流水线撤销分架构矩阵与 arm64 原生 runner，CI `docker-build` 检查同步回归单架构；「gate → build → merge 打标 → release」三阶段与 Trivy 扫描门禁不变，仅砍掉 arm64 以缩短构建时长、降低发版失败面（决策 #77）。ARM64 自托管用户改为按 `docs/deploy.md` 方式三自行源码构建，README、部署指南与 `compose.prod.yaml` 注释同步更新。
 
 ## [0.9.0] - 2026-12-21
 
