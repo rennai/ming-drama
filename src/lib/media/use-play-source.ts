@@ -22,6 +22,9 @@ export interface PlaySource {
   file: Blob | null;
   /** 解密进度（0–100）；null 表示当前不在解密 */
   progress: number | null;
+  /** 当前阶段的进度；文件总长未知或接管预取时没有百分比。 */
+  phase: "download" | "decrypt" | null;
+  phasePercent: number | null;
   /** 解密失败的说明；空串表示没有失败 */
   error: string;
   /** 解密失败后重试 */
@@ -37,7 +40,7 @@ export interface PlaySource {
 export function usePlaySource(link: PlaySourceLink | null, started: boolean): PlaySource {
   /** forUrl 记着解密结果对应哪条直链 */
   const [blob, setBlob] = useState<{ forUrl: string; url: string; file: Blob } | null>(null);
-  const [progress, setProgress] = useState<{ forUrl: string; percent: number } | null>(null);
+  const [progress, setProgress] = useState<{ forUrl: string; ratio: number } | null>(null);
   const [failure, setFailure] = useState<{ forUrl: string; message: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
 
@@ -56,6 +59,10 @@ export function usePlaySource(link: PlaySourceLink | null, started: boolean): Pl
   const failed = target && failure?.forUrl === targetUrl && !ready ? failure.message : "";
   const error = missingKey ? "这一集是加密流，但取链没有带回能用的密钥，无法在本机解密" : failed;
   const busy = Boolean(target?.encrypted && started && key && !error && !ready);
+
+  // fetchEncryptedMedia 的总进度中，前 90% 是下载，后 10% 是本机处理。
+  const ratio = busy && progress?.forUrl === targetUrl ? progress.ratio : null;
+  const decryptPhase = ratio !== null && ratio >= 0.9;
 
   useEffect(() => {
     if (!target?.encrypted || !key || !started || ready) return;
@@ -94,7 +101,9 @@ export function usePlaySource(link: PlaySourceLink | null, started: boolean): Pl
       fetchEncryptedMedia(url, key, {
         signal: controller.signal,
         backupUrl,
-        onProgress: (ratio) => setProgress({ forUrl: url, percent: Math.round(ratio * 100) }),
+        onProgress: (ratio) => {
+          if (!cancelled) setProgress({ forUrl: url, ratio });
+        },
       })
         .then((file) => {
           if (cancelled || controller.signal.aborted) return;
@@ -124,7 +133,9 @@ export function usePlaySource(link: PlaySourceLink | null, started: boolean): Pl
   return {
     src,
     file: ready?.file ?? null,
-    progress: busy ? (progress?.forUrl === targetUrl ? progress.percent : 0) : null,
+    progress: busy ? Math.round((ratio ?? 0) * 100) : null,
+    phase: !busy ? null : decryptPhase ? "decrypt" : "download",
+    phasePercent: ratio === null ? null : Math.round(decryptPhase ? (ratio - 0.9) * 1000 : (ratio / 0.9) * 100),
     error,
     retry: () => setAttempt((n) => n + 1),
   };

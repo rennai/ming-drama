@@ -318,3 +318,63 @@ describe("软解音频自动播放兜底与恢复", () => {
     expect(controls.isAudioSuspended?.()).toBe(false);
   });
 });
+
+describe("软解跨集交接", () => {
+  it("load 一直不返回也能中止，立即释放且不会重复销毁", async () => {
+    const controller = new AbortController();
+    const gate = Promise.withResolvers<void>();
+    class StuckPlayer extends FakePlayer {
+      override gates = { load: gate.promise };
+    }
+    const starting = startSoftPlayer({ ...setup(), signal: controller.signal }, async () => ({ default: StuckPlayer }));
+    await flush();
+    const player = FakePlayer.last;
+    controller.abort();
+    const result = starting.catch((error: unknown) => error);
+    await flush();
+    expect(player.calls).toEqual(["load", "destroy"]);
+    expect(video.srcObject).toBeNull();
+    gate.resolve();
+    expect(await result).toMatchObject({ name: "AbortError" });
+    expect(events.ready).not.toHaveBeenCalled();
+    expect(player.calls).toEqual(["load", "destroy"]);
+  });
+
+  it("同一 video 上一集销毁完成后才创建下一集播放器", async () => {
+    const gate = Promise.withResolvers<void>();
+    class SlowDestroyPlayer extends FakePlayer {
+      override destroy() {
+        return gate.promise;
+      }
+    }
+    const old = await startSoftPlayer(setup(), async () => ({ default: SlowDestroyPlayer }));
+    const player = FakePlayer.last;
+    old.destroy?.();
+    const next = startSoftPlayer(setup(), loadFake);
+    await flush();
+    expect(FakePlayer.last).toBe(player);
+    gate.resolve();
+    await next;
+    expect(FakePlayer.last).not.toBe(player);
+  });
+
+  it("旧播放器销毁无响应时，最多等 3 秒，下一集仍可启动", async () => {
+    vi.useFakeTimers();
+    try {
+      class StuckDestroyPlayer extends FakePlayer {
+        override destroy() {
+          return new Promise<void>(() => {});
+        }
+      }
+      const old = await startSoftPlayer(setup(), async () => ({ default: StuckDestroyPlayer }));
+      const player = FakePlayer.last;
+      old.destroy?.();
+      const next = startSoftPlayer(setup(), loadFake);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(FakePlayer.last).not.toBe(player);
+      await next;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

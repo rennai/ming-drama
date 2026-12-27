@@ -1,4 +1,4 @@
-import type { SourceAdapter } from "../adapter";
+import type { PlayLinkOptions, SourceAdapter } from "../adapter";
 import {
   isPlayableVariant,
   type CatalogResult,
@@ -177,9 +177,9 @@ class HongguoAdapter implements SourceAdapter {
     ep: number,
     quality: string,
     _userId?: string,
-    opts?: { refresh?: boolean },
+    opts?: PlayLinkOptions,
   ): Promise<PlayLinkResult> {
-    return (await this.resolveLink(id, ep, quality, false, Boolean(opts?.refresh))).link;
+    return (await this.resolveLink(id, ep, quality, opts)).link;
   }
 
   /**
@@ -193,10 +193,9 @@ class HongguoAdapter implements SourceAdapter {
     id: string,
     ep: number,
     quality: string,
-    skipSdk = false,
-    refresh = false,
-    batchSdkFailure: string | null = null,
+    opts: PlayLinkOptions & { skipSdk?: boolean; batchSdkFailure?: string | null } = {},
   ): Promise<{ link: PlayLinkResult; lineDown: boolean }> {
+    const { skipSdk = false, refresh, batchSdkFailure, measure = (_stage, run) => run() } = opts;
     const fine = (link: PlayLinkResult) => ({ link, lineDown: false });
     const down = (link: PlayLinkResult) => ({ link, lineDown: true });
     const sdk = getSdkClient();
@@ -205,14 +204,14 @@ class HongguoAdapter implements SourceAdapter {
     // 签名服务最近刚失败或冷却中时，公开集先查官网分集列表，避免为公开集再去冷等/触发重握手
     let ids: EpisodeIds | null = null;
     if (degraded && !this.episodeIdsCache.peek(id)) {
-      const web = await fetchWebEpisodeList(id)
+      const web = await measure("episodes", () => fetchWebEpisodeList(id))
         .then((r) => r.vids)
         .catch(() => null);
       if (web && web[ep - 1]) {
         ids = { web, app: [], appFailure: null };
       }
     }
-    ids ??= await this.episodeIdsOf(id);
+    ids ??= await measure("episodes", () => this.episodeIdsOf(id));
 
     const appVid = ids.app[ep - 1];
     const webVid = ids.web[ep - 1];
@@ -238,7 +237,7 @@ class HongguoAdapter implements SourceAdapter {
         sdkOutcome = { variants: null, failure: "冷却降级（优先走官网公开流）", bytevc2Only: false };
       } else {
         const windowVids = ids.app.slice(ep - 1, ep - 1 + SDK_BATCH);
-        sdkOutcome = await this.sdkVariants(appVid, skipSdk, windowVids);
+        sdkOutcome = await measure("sdk", () => this.sdkVariants(appVid, skipSdk, windowVids));
       }
     }
     if (sdkOutcome.variants) {
@@ -250,7 +249,7 @@ class HongguoAdapter implements SourceAdapter {
       });
     }
     // 线路 1：官网直链（单档公开流）。页面标了「受保护播放」时这条地址只是 10 秒试看（2026-11-27 实测），不作整集使用
-    const web = webVid ? await fetchWebPlayUrl(id, webVid).catch(() => null) : null;
+    const web = webVid ? await measure("web", () => fetchWebPlayUrl(id, webVid)).catch(() => null) : null;
     if (web?.url && !web.protectedPlayback) {
       const guard = await assertPublicHttpUrl(web.url);
       if (guard.ok) {
@@ -267,7 +266,7 @@ class HongguoAdapter implements SourceAdapter {
     }
     const webNote = !webVid ? "-" : web?.protectedPlayback ? "只有试看流" : (web?.reason ?? "请求失败");
     // 线路 2：官网公开兜底（§6.1-兜底；整集 360p，页面给了编号的集才能问）
-    const fb = webVid ? await fetchPublicFallbackPlayUrl(webVid).catch(() => null) : null;
+    const fb = webVid ? await measure("fallback", () => fetchPublicFallbackPlayUrl(webVid)).catch(() => null) : null;
     if (fb?.url) {
       const guard = await assertPublicHttpUrl(fb.url);
       if (guard.ok) {
@@ -420,7 +419,7 @@ class HongguoAdapter implements SourceAdapter {
         });
         continue;
       }
-      const { link, lineDown } = await this.resolveLink(id, ep, quality, batched.has(ep), false, batchSdkFailure);
+      const { link, lineDown } = await this.resolveLink(id, ep, quality, { skipSdk: batched.has(ep), batchSdkFailure });
       downStreak = lineDown ? downStreak + 1 : 0;
       if (link.unplayable) {
         out.push({

@@ -60,6 +60,42 @@ const toMilliseconds = (seconds: number): bigint => BigInt(Math.max(0, Math.roun
 /** 事件回调的参数形态各异，这里只关心能把同一个函数原样交给 on 和 off */
 type Listener = (...args: never[]) => void;
 
+// 同一画面换集时等旧实例释放 Worker。即使库的 destroy 卡死，也不能永久阻塞后续集。
+const releasing = new WeakMap<HTMLVideoElement, Promise<void>>();
+const RELEASE_TIMEOUT_MS = 3000;
+
+async function releasePlayer(player: Libmedia.default) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      player.destroy(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, RELEASE_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    // 旧实例已解除绑定，释放异常不影响下一次启动。
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// 动态 import 和 AVPlayer.load 都不接受 signal，不能等它们返回后再检查取消。
+async function abortable<T>(operation: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return operation;
+  let abort!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  });
+  try {
+    return await Promise.race([operation, cancelled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 /** 启动软解并载入文件；返回控制面。失败时抛错，调用方负责提示 */
 export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibrary = loadStagedSoftLibrary): Promise<MediaControls> {
   const { video, file, wasmBaseUrl, events, signal } = setup;
@@ -68,11 +104,13 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
   };
   throwIfAborted();
   // 用到时才加载库（约 600 KB 的主文件加按需的分片）：原生能播的浏览器完全不用下载它
-  const loaded = (await load()) as {
+  const loaded = (await abortable(load(), signal)) as {
     default: new (options: AVPlayerOptions) => Libmedia.default;
     /** 解码器文件的内容指纹（稳定入口里带着；直接加载库本身时没有） */
     wasmRevision?: string;
   };
+  const previous = releasing.get(video);
+  if (previous) await abortable(previous, signal);
   throwIfAborted();
   const AVPlayer = loaded.default;
   if (typeof AVPlayer !== "function") throw new Error("软解库没有加载出来");
@@ -81,21 +119,6 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
   const revision = typeof loaded.wasmRevision === "string" && /^[0-9a-f]{16}$/.test(loaded.wasmRevision) ? loaded.wasmRevision : null;
   const wasmBase = revision ? `${wasmBaseUrl}/v/${revision}` : wasmBaseUrl;
   const stream = new MediaStream();
-  video.srcObject = stream;
-  // 流里还没有轨道时 play() 的 Promise 不会返回，所以不等它；若因未解锁被拒则降级静音并通知页面提示
-  const initPlay = video.play();
-  if (initPlay && typeof initPlay.catch === "function") {
-    initPlay.catch((err: unknown) => {
-      const name = err && typeof err === "object" ? (err as { name?: string }).name : "";
-      if (name === "NotAllowedError" && !video.muted) {
-        video.muted = true;
-        events.autoplayMuted?.();
-        const mutedPlay = video.play();
-        if (mutedPlay && typeof mutedPlay.catch === "function") mutedPlay.catch(() => {});
-      }
-    });
-  }
-
   const player = new AVPlayer({
     container: stream,
     wasmBaseUrl: wasmBase,
@@ -107,6 +130,21 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
     enableWebGPU: false,
     checkUseMSE: () => false,
   });
+  video.srcObject = stream;
+  // 流里还没有轨道时 play() 的 Promise 不会返回，所以不等它；若因未解锁被拒则降级静音并通知页面提示
+  const initPlay = video.play();
+  if (initPlay && typeof initPlay.catch === "function") {
+    initPlay.catch((err: unknown) => {
+      if (video.srcObject !== stream || signal?.aborted) return;
+      const name = err && typeof err === "object" ? (err as { name?: string }).name : "";
+      if (name === "NotAllowedError" && !video.muted) {
+        video.muted = true;
+        events.autoplayMuted?.();
+        const mutedPlay = video.play();
+        if (mutedPlay && typeof mutedPlay.catch === "function") mutedPlay.catch(() => {});
+      }
+    });
+  }
 
   const listeners: Array<[string, Listener]> = [
     [EVENT_PLAYING, () => events.play?.()],
@@ -116,14 +154,29 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
     [EVENT_ERROR, (error: unknown) => events.error?.(error instanceof Error ? error.message : String(error))],
     [EVENT_TIME, (pts: bigint) => events.time?.(toSeconds(pts))],
   ];
+  if (events.firstFrame) listeners.push(["firstVideoRendered", events.firstFrame]);
   for (const [name, listener] of listeners) player.on(name, listener);
+
+  let destroyed = false;
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    signal?.removeEventListener("abort", destroy);
+    for (const [name, listener] of listeners) player.off(name, listener);
+    if (video.srcObject === stream) video.srcObject = null;
+    releasing.set(video, releasePlayer(player));
+  };
+  signal?.addEventListener("abort", destroy, { once: true });
 
   // 对库的操作排成一条队，后一个等前一个做完。
   // 实测（2026-11-26）：跳转还没完成就起播，播放会从头开始、起播的 Promise 也不返回；先等跳转完成再起播则一切正常。
   // 「回到上次看到的位置」正是这样连着发生的两步
   let queue: Promise<unknown> = Promise.resolve();
   const enqueue = <T>(job: () => Promise<T>): Promise<T> => {
-    const run = queue.then(job, job);
+    const run = queue.then(() => {
+      if (destroyed) throw new DOMException("Aborted", "AbortError");
+      return job();
+    });
     queue = run.catch(() => {});
     return run;
   };
@@ -132,6 +185,7 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
     play: () =>
       enqueue(async () => {
         await player.play();
+        if (destroyed) return;
         const maybe = player as unknown as {
           isSuspended?: () => boolean;
           resume?: () => Promise<void>;
@@ -142,7 +196,7 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
           } catch {
             /* ignore */
           }
-          if (maybe.isSuspended()) {
+          if (!destroyed && maybe.isSuspended()) {
             events.autoplayMuted?.();
           }
         }
@@ -178,6 +232,7 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
           /* ignore */
         }
       }
+      if (destroyed || video.srcObject !== stream) return;
       video.muted = false;
       if (video.paused) {
         const p = video.play();
@@ -188,22 +243,18 @@ export async function startSoftPlayer(setup: SoftPlayerSetup, load: LoadSoftLibr
       const maybe = player as unknown as { isSuspended?: () => boolean };
       return Boolean((typeof maybe.isSuspended === "function" && maybe.isSuspended()) || video.muted);
     },
-    destroy: () => {
-      for (const [name, listener] of listeners) player.off(name, listener);
-      if (video.srcObject === stream) video.srcObject = null;
-      void player.destroy();
-    },
+    destroy,
   };
 
   try {
-    await player.load(new File([file], "episode.mp4", { type: "video/mp4" }), { ext: "mp4", isLive: false });
+    const source = new File([file], "episode.mp4", { type: "video/mp4" });
+    await abortable(player.load(source, { ext: "mp4", isLive: false }), signal);
     throwIfAborted();
+    // load 内部已经发完 loaded 事件，此时补报时长和控制面。
+    events.ready?.(controls);
+    return controls;
   } catch (error) {
-    controls.destroy?.();
+    destroy();
     throw error;
   }
-  // load() 返回时时长已经知道了。库自己的 loaded 事件在 load 内部就发完了，外面接不住，所以这里补报一次，
-  // 并把控制面一起交出去（调用方此刻还没拿到返回值）
-  events.ready?.(controls);
-  return controls;
 }

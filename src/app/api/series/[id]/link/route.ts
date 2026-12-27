@@ -36,25 +36,46 @@ export const POST = withAuth<{ id: string }>(async ({ req, params, session }) =>
   const adapter = getAdapterFromQuery(req.nextUrl.searchParams);
   if (!adapter) return jsonError("NO_SOURCE", "没有可用来源", 503);
 
+  const started = performance.now();
+  const metrics: string[] = [];
+  async function measure<T>(stage: string, run: () => Promise<T>) {
+    const start = performance.now();
+    try {
+      return await run();
+    } finally {
+      metrics.push(`${stage};dur=${(performance.now() - start).toFixed(1)}`);
+    }
+  }
+  const finish = (response: NextResponse) => {
+    const total = performance.now() - started;
+    metrics.push(`total;dur=${total.toFixed(1)}`);
+    const timing = metrics.join(", ");
+    response.headers.set("Server-Timing", timing);
+    if (total >= 4000) console.info("[play-link] slow", timing);
+    return response;
+  };
+
   let link;
   try {
-    link = await adapter.playLink(params.id, ep, quality, session.user.id, { refresh });
-  } catch (e) {
-    return jsonError(
-      "LINK_FAILED",
-      e instanceof Error ? e.message : "取链失败",
-      502,
+    link = await measure("source", () =>
+      adapter.playLink(params.id, ep, quality, session.user.id, { refresh, measure }),
     );
+  } catch (e) {
+    return finish(jsonError("LINK_FAILED", e instanceof Error ? e.message : "取链失败", 502));
   }
   const shaped = shapePlayLink(link, quality, { nativeHevc });
   if (!shaped.ok) {
-    return NextResponse.json({ unplayable: true, reason: shaped.reason });
+    return finish(NextResponse.json({ unplayable: true, reason: shaped.reason }));
   }
   const { body } = shaped;
   // 固定数据模式指向本地测试视频（相对路径），跳过公网校验；真实模式必须过校验
   if (!isFixedMode()) {
+    const guardStart = performance.now();
     const guard = await assertPublicHttpUrl(body.url);
-    if (!guard.ok) return jsonError("URL_REJECTED", `媒体地址校验未通过：${guard.reason}`, 502);
+    if (!guard.ok) {
+      metrics.push(`guard;dur=${(performance.now() - guardStart).toFixed(1)}`);
+      return finish(jsonError("URL_REJECTED", `媒体地址校验未通过：${guard.reason}`, 502));
+    }
     if (body.backupUrl && !(await assertPublicHttpUrl(body.backupUrl)).ok) {
       delete body.backupUrl;
     }
@@ -69,10 +90,11 @@ export const POST = withAuth<{ id: string }>(async ({ req, params, session }) =>
       }
     }
     body.variants = cleanVariants;
+    metrics.push(`guard;dur=${(performance.now() - guardStart).toFixed(1)}`);
   }
 
-  return NextResponse.json({
+  return finish(NextResponse.json({
     ...body,
     ticket: createTicket({ url: body.url, userId: session.user.id, kind: "play" }),
-  });
+  }));
 });

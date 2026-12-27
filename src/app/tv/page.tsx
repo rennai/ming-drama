@@ -11,7 +11,7 @@ import type { PlayLinkResponse } from "@/lib/play-link";
 import type { SeriesDetail } from "@/lib/source/types";
 import { canPlayHevc, pickDecoder } from "@/lib/media/hevc";
 import type { MediaControls } from "@/lib/media/media-controls";
-import { startSoftPlayer } from "@/lib/media/soft-player";
+import { startTvSoftPlayback } from "./soft-playback";
 import { fetchEncryptedMedia, keyFromHex } from "@/lib/media/cenc";
 import { discardPredecrypted, peekPredecrypted, startPredecrypt } from "@/lib/media/predecrypt";
 import { usePlaySource } from "@/lib/media/use-play-source";
@@ -114,7 +114,7 @@ export default function TvReceiverPage() {
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
   const [autoplayMuted, setAutoplayMuted] = useState(false);
-  const [soft, setSoft] = useState<"idle" | "loading" | "active" | "failed">("idle");
+  const [softLoading, setSoftLoading] = useState("");
   const [softFallbackUrl, setSoftFallbackUrl] = useState("");
   const [softErr, setSoftErr] = useState("");
   const [osd, setOsd] = useState(true);
@@ -290,7 +290,7 @@ export default function TvReceiverPage() {
     setVideoReady(false);
     setPositionSec(0);
     setDurationSec(0);
-    setSoft("idle");
+    setSoftLoading("");
     setSoftFallbackUrl("");
     setSoftErr("");
     setAutoplayMuted(false);
@@ -325,7 +325,7 @@ export default function TvReceiverPage() {
       setPositionSec(0);
       setDurationSec(0);
       setVideoReady(false);
-      setSoft("idle");
+      setSoftLoading("");
       setSoftFallbackUrl("");
       setSoftErr("");
       wantPlayRef.current = true;
@@ -344,7 +344,7 @@ export default function TvReceiverPage() {
           wantPlayRef.current = true;
           appliedSrcRef.current = { key: "", src: "" };
           setVideoReady(false);
-          setSoft("idle");
+          setSoftLoading("");
           setSoftFallbackUrl("");
           setSoftErr("");
           setPositionSec(cmd.positionSec || 0);
@@ -408,7 +408,7 @@ export default function TvReceiverPage() {
           setTask((prev) => (prev ? { ...prev, quality: cmd.quality, startPos: curPos } : prev));
           appliedSrcRef.current = { key: "", src: "" };
           setVideoReady(false);
-          setSoft("idle");
+          setSoftLoading("");
           setSoftFallbackUrl("");
           setSoftErr("");
           break;
@@ -806,100 +806,50 @@ export default function TvReceiverPage() {
       video.pause();
       video.removeAttribute("src");
     }
-    let disposed = false;
-    const controller = new AbortController();
-    let engine: MediaControls | null = null;
+    let cancel: (() => void) | undefined;
     const t = setTimeout(() => {
-      setSoft("loading");
       setSoftErr("");
-      (async () => {
-        try {
-          const file: Blob =
-            play.file ??
-            (await fetch(play.src, {
-              signal: controller.signal,
-              referrerPolicy: "no-referrer",
-              credentials: "omit",
-            }).then((r) => {
-              if (!r.ok) throw new Error(`HTTP ${r.status}`);
-              return r.blob();
-            }));
-          if (disposed) return;
-          const { volume: curVol, muted: curMuted, autoplayMuted: curAm } = volumeRef.current;
-          video.muted = curMuted || curAm;
-          video.volume = curMuted || curAm ? 0 : curVol;
-          const controls = await startSoftPlayer({
-            video,
-            file,
-            wasmBaseUrl: `${window.location.origin}/software/avplayer`,
-            signal: controller.signal,
-            events: {
-              ready: (media) => {
-                if (!disposed) latestRef.current.onReady(media);
-              },
-              time: (sec) => {
-                if (!disposed) setPositionSec(sec);
-              },
-              play: () => {
-                if (!disposed) {
-                  setPlaying(true);
-                  setVideoReady(true);
-                }
-              },
-              pause: () => {
-                if (!disposed) setPlaying(false);
-              },
-              end: () => {
-                if (!disposed) latestRef.current.onEnded();
-              },
-              error: (msg) => {
-                if (!disposed) {
-                  setSoft("failed");
-                  setSoftErr(`解码失败：${msg}`);
-                }
-              },
-              autoplayMuted: () => {
-                if (!disposed) {
-                  volumeRef.current.autoplayMuted = true;
-                  setAutoplayMuted(true);
-                }
-              },
-            },
-          });
-          if (disposed) {
-            controls.destroy?.();
-            return;
-          }
-          engine = controls;
-          mediaRef.current = controls;
-          setSoft("active");
-          setVideoReady(true);
-          if (wantPlayRef.current) {
-            controls
-              .play()
-              .then(() => {
-                if (!disposed && controls.isAudioSuspended?.() && !volumeRef.current.muted) {
-                  volumeRef.current.autoplayMuted = true;
-                  setAutoplayMuted(true);
-                }
-              })
-              .catch(() => {
-                setPlaying(false);
-              });
-          }
-        } catch (err) {
-          if (disposed) return;
-          setSoft("failed");
-          setSoftErr(`软解启动失败：${err instanceof Error ? err.message : String(err)}`);
-        }
-      })();
+      mediaRef.current = null;
+      const { volume, muted, autoplayMuted } = volumeRef.current;
+      video.muted = muted || autoplayMuted;
+      video.volume = video.muted ? 0 : volume;
+      cancel = startTvSoftPlayback({
+        video,
+        src: play.src,
+        file: play.file,
+        wantsPlay: () => wantPlayRef.current,
+        loading: (message) => {
+          setSoftLoading(message);
+          setVideoReady(!message);
+        },
+        release: (media) => {
+          if (mediaRef.current === media) mediaRef.current = null;
+        },
+        events: {
+          ready: (media) => {
+            mediaRef.current = media;
+            latestRef.current.onReady(media);
+          },
+          time: setPositionSec,
+          play: () => setPlaying(true),
+          pause: () => setPlaying(false),
+          end: () => latestRef.current.onEnded(),
+          error: (message) => {
+            setPlaying(false);
+            setSoftLoading("");
+            setSoftErr(message);
+          },
+          autoplayMuted: () => {
+            if (volumeRef.current.muted) return;
+            volumeRef.current.autoplayMuted = true;
+            setAutoplayMuted(true);
+          },
+        },
+      });
     }, 0);
     return () => {
-      disposed = true;
       clearTimeout(t);
-      controller.abort();
-      if (mediaRef.current === engine) mediaRef.current = null;
-      engine?.destroy?.();
+      cancel?.();
     };
   }, [taskKey, useSoft, play.src, play.file]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -940,7 +890,7 @@ export default function TvReceiverPage() {
     ? "idle"
     : errMsg
       ? "error"
-      : linkLoading || play.progress !== null || soft === "loading" || !videoReady
+      : linkLoading || play.progress !== null || softLoading || !videoReady
         ? "loading"
         : playing
           ? "playing"
@@ -1349,9 +1299,7 @@ export default function TvReceiverPage() {
               <b>
                 {play.progress !== null
                   ? `正在本机解密 ${play.progress}%`
-                  : soft === "loading"
-                    ? "正在加载软解解码器…"
-                    : `正在加载第 ${task.ep} 集…`}
+                  : softLoading || `正在加载第 ${task.ep} 集…`}
               </b>
               <span>{detail?.summary.title ?? task.titleHint ?? ""}</span>
             </div>

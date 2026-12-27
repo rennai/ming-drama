@@ -56,6 +56,7 @@ export const api = {
         headers: { "content-type": "application/json" },
         body: body === undefined ? "{}" : JSON.stringify(body),
         keepalive: opts?.keepalive,
+        signal: opts?.signal,
       }),
     )) as T;
   },

@@ -443,3 +443,95 @@ test.describe("播放页交互与布局", () => {
     await expect(page.locator(".mhero")).toBeVisible();
   });
 });
+
+test("详情选集与取链并行，慢取链有反馈，失败可重试且不重复请求", async ({ page }) => {
+  await login(page);
+  await page.goto(`${BASE}/series/2`);
+  const episode = page.locator(".epgrid [data-ep='61']");
+  await episode.waitFor();
+  const navigation = Promise.withResolvers<void>();
+  const first = Promise.withResolvers<void>();
+  const retry = Promise.withResolvers<void>();
+  const calls: { ep: number; refresh?: boolean }[] = [];
+  await page.route("**/play/2/61*", async (route) => {
+    await navigation.promise;
+    await route.continue();
+  });
+  await page.route("**/api/series/2/link*", async (route) => {
+    const data = route.request().postDataJSON();
+    if (data.ep !== 61) return route.continue();
+    calls.push(data);
+    if (!data.refresh) {
+      await first.promise;
+      return route.fulfill({ status: 502, json: { message: "暂时无法获取播放地址" } });
+    }
+    await retry.promise;
+    await route.continue();
+  });
+  try {
+    await episode.click();
+    const busy = page.locator(".pbusy");
+    await expect(busy).toContainText("正在获取播放地址", { timeout: 1500 });
+    await expect.poll(() => calls.length, { timeout: 1500 }).toBe(1);
+    navigation.resolve();
+    await expect(page.locator(".playpage")).toBeVisible();
+    await expect(busy).toContainText("正在获取播放地址");
+    await expect(busy).toContainText("耗时较长", { timeout: 7000 });
+    first.resolve();
+    await expect(page.getByTestId("playfail")).toContainText("暂时无法获取播放地址");
+    await page.getByRole("button", { name: "重试取链" }).click();
+    await expect(busy).toContainText("正在获取播放地址");
+    await expect(busy).not.toContainText("耗时较长");
+    const response = page.waitForResponse((r) => r.url().includes("/api/series/2/link") && r.request().postDataJSON().ep === 61);
+    retry.resolve();
+    expect((await response).headers()["server-timing"]).toMatch(/source;dur=.*total;dur=/);
+    await expect(busy).toHaveCount(0);
+    await expect(page.getByTestId("playfail")).toHaveCount(0);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.refresh).toBe(true);
+  } finally {
+    navigation.resolve();
+    first.resolve();
+    retry.resolve();
+  }
+});
+
+test("从详情点播软解视频，下载和解码器初始化分别提示，首帧到达后显示视频", async ({ page }) => {
+  await login(page);
+  await page.addInitScript(() => {
+    const original = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (type) {
+      return /hvc1|hev1/.test(type) ? "" : original.call(this, type);
+    };
+  });
+  const video = Promise.withResolvers<void>();
+  const decoder = Promise.withResolvers<void>();
+  await page.route("**/api/series/2/link*", (route) =>
+    route.fulfill({ json: { codec: "hevc", url: "/fixture/soft.mp4", encrypted: false } }),
+  );
+  await page.route("**/fixture/soft.mp4", async (route) => {
+    await video.promise;
+    await route.fulfill({ path: "tests/assets/tv-hevc-aac.mp4", contentType: "video/mp4" });
+  });
+  await page.route("**/software/avplayer/lib/entry.js", async (route) => {
+    await decoder.promise;
+    await route.continue();
+  });
+  try {
+    await page.goto(`${BASE}/series/2`);
+    await page.locator(".epgrid [data-ep='61']").click();
+    const busy = page.locator(".pbusy");
+    await expect(busy).toContainText("正在下载视频");
+    await expect(busy.locator(".pbusy-bar")).toHaveCount(0);
+    video.resolve();
+    await expect(busy).toContainText("正在初始化解码器");
+    await expect(page.locator(".stage video")).toHaveCSS("opacity", "0");
+    decoder.resolve();
+    await expect(page.locator(".stage video")).toHaveCSS("opacity", "1");
+    await expect(busy).toHaveCount(0);
+    await expect(page.getByTestId("playfail")).toHaveCount(0);
+  } finally {
+    video.resolve();
+    decoder.resolve();
+  }
+});

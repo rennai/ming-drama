@@ -142,3 +142,63 @@ test.describe("电视接收端与手机云端投屏遥控", () => {
     }
   });
 });
+
+test("手机关闭后，电视端软解连播遇到 load 挂起时自动重试同一集", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== "desktop", "仅跑一次双端协同用例");
+  const tv = await browser.newPage();
+  const phone = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await tv.addInitScript(() => {
+      const original = HTMLMediaElement.prototype.canPlayType;
+      HTMLMediaElement.prototype.canPlayType = function (type) {
+        return /hvc1|hev1/.test(type) ? "" : original.call(this, type);
+      };
+    });
+    await tv.route("**/api/series/2/link*", (route) => {
+      const ep = route.request().postDataJSON().ep;
+      return route.fulfill({ json: { codec: "hevc", url: `/fixture/${ep}.mp4`, encrypted: false } });
+    });
+    // 自带黑帧样片转为 HEVC + 静音 AAC，使用真实 AVPlayer、Worker 和 WASM。
+    await tv.route("**/fixture/*.mp4", (route) =>
+      route.fulfill({ path: "tests/assets/tv-hevc-aac.mp4", contentType: "video/mp4" }),
+    );
+    await tv.route("**/software/avplayer/lib/entry.js", (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: `
+          import AVPlayer from "./avplayer.js";
+          let count = 0;
+          export default class extends AVPlayer {
+            async load(...args) {
+              const attempt = ++count;
+              await super.load(...args);
+              document.body.dataset.loadAttempt = String(attempt);
+              if (attempt === 2) return new Promise(() => {});
+            }
+          }`,
+      }),
+    );
+    await loginPage(tv, "aming", "ming-drama-admin");
+    await tv.goto(`${BASE}/tv`);
+    await expect(tv.getByTestId("tv-pair-code")).toHaveText(/^\d{4}$/);
+    await tv.locator(".tvunlock-btn").click();
+    await loginPage(phone, "aming", "ming-drama-admin");
+    await phone.goto(`${BASE}/play/2/61`);
+    await phone.click('.pvtop button[aria-label="投屏"]');
+    await phone.getByTestId("tv-device-list").locator(".pvtv-castbtn").first().click();
+    await expect(tv.getByTestId("tv-playing-title")).toContainText("第 61 集");
+    await expect(tv.locator(".tvvideo")).toHaveCSS("opacity", "1");
+    await phone.close();
+    await expect(tv.locator("body")).toHaveAttribute("data-load-attempt", "2");
+    await expect(tv.getByTestId("tv-playing-title")).toContainText("第 62 集");
+    await expect(tv.locator(".tvloading")).toContainText("软解");
+    await expect(tv.locator("body")).toHaveAttribute("data-load-attempt", "3", { timeout: 25000 });
+    await expect(tv.locator(".tvvideo")).toHaveCSS("opacity", "1");
+    await expect(tv.getByTestId("tv-playing-title")).toContainText("第 62 集");
+    await expect(tv.locator(".tvloading")).toHaveCount(0);
+    await expect.poll(() => tv.locator("video.tvvideo").evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0);
+  } finally {
+    await phone.close();
+    await tv.close();
+  }
+});

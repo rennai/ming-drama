@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";;
-import { useParams, useSearchParams } from "next/navigation";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, useTransition } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { preparePlayLink } from "@/lib/media/play-link-client";
+import { PlayLinkStatus } from "@/components/play-link-status";
 import { SiteShell } from "@/components/shell";
 import { Modal } from "@/components/modal";
 import { EpGrid, EpSelectBar } from "@/components/cards";
@@ -44,7 +45,7 @@ export default function SeriesPage() {
   // 非首个来源的剧集，地址上带 ?source=：详情、取链等接口据此选来源，站内跳转继续带着
   const source = useSearchParams().get("source") ?? undefined;
   const activeSource = source ?? "hongguo";
-  const go = (p: string) => router.push(withSource(p, source));
+  const [opening, startOpening] = useTransition();
   // 剧号必须取自路由参数：window.location 在客户端导航 transition 中尚未切换，
   // 会短暂解析出默认剧号并发出 /api/series/2 寄生请求（2026-11-24 实测根因）
   const routeParams = useParams<{ id: string }>();
@@ -62,6 +63,13 @@ export default function SeriesPage() {
   }));
   const qOverride = qState.key === prefKey ? qState.value : (getSeriesPlayPref(prefKey).quality ?? null);
   const q = qOverride ?? prefs.defaultQuality ?? "auto";
+  const openEpisode = (ep: number, id = sid, src = source) => {
+    const quality = id === sid && src === source
+      ? q
+      : getSeriesPlayPref(seriesPrefKey(id, src)).quality ?? prefs.defaultQuality ?? "auto";
+    preparePlayLink(id, ep, quality, src);
+    startOpening(() => router.push(withSource(`/play/${id}/${ep}`, src)));
+  };
   const selectQuality = (next: string) => {
     patchSeriesPlayPref(prefKey, { quality: next });
     setQState({ key: prefKey, value: next });
@@ -268,6 +276,11 @@ export default function SeriesPage() {
 
   return (
     <SiteShell>
+      {opening && (
+        <div className="pbusy" role="status" style={{ position: "fixed" }}>
+          <PlayLinkStatus />
+        </div>
+      )}
       <div className="mhero">
         <PosterImg src={d.summary.cover} alt={d.summary.title} priority />
         <button className="dback" onClick={() => router.back()}>
@@ -284,7 +297,7 @@ export default function SeriesPage() {
             <PosterImg src={d.summary.cover} alt={d.summary.title} priority />
           </div>
           <div className="btns">
-            <button className="btn1" onClick={() => go(`/play/${sid}/${firstPlayEp}`)}>
+            <button className="btn1" onClick={() => openEpisode(firstPlayEp)}>
               <Ic n="play" s={13} fill="currentColor" /> {playLabel}
             </button>
             <button className="btn2" onClick={downloadSel} disabled={dlBusy}>
@@ -330,7 +343,7 @@ export default function SeriesPage() {
             {d.publicData.firstPublicDate && <span>首次公开 {d.publicData.firstPublicDate}</span>}
           </div>
           <div className="mact">
-            <button className="bigplay" onClick={() => go(`/play/${sid}/${firstPlayEp}`)}>
+            <button className="bigplay" onClick={() => openEpisode(firstPlayEp)}>
               <Ic n="play" s={14} fill="currentColor" /> {playLabel}
             </button>
             {/* 窄屏清晰度：宽屏的在左列 .qchips（.mact 宽屏不显示），两处共用同一 q 状态 */}
@@ -383,7 +396,7 @@ export default function SeriesPage() {
             <EpGrid
               d={{ episodes: d.episodes, totalEps: d.summary.totalEps }}
               cur={cur}
-              goPlay={(e) => go(`/play/${sid}/${e}`)}
+              goPlay={(e) => openEpisode(e)}
               selecting={selecting}
               sel={sel}
               setSel={setSel}
@@ -446,7 +459,7 @@ export default function SeriesPage() {
                       className="btn pri"
                       onClick={() => {
                         setSeqOpen(false);
-                        router.push(withSource(`/play/${s.id}/1`, s.source));
+                        openEpisode(1, s.id, s.source);
                       }}
                     >
                       播放

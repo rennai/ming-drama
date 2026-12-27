@@ -26,6 +26,8 @@ export interface MediaControls {
 export interface MediaEvents {
   /** 时长已知，可以定位了（软解时带上控制面：它在库内部就绪的那一刻才有，调用方此刻还接不到返回值） */
   ready?(media: MediaControls): void;
+  /** 软解已经输出第一帧画面（play 事件可能更早到达） */
+  firstFrame?(): void;
   time?(seconds: number): void;
   play?(): void;
   pause?(): void;

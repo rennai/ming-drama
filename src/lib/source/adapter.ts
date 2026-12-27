@@ -9,6 +9,12 @@ import type {
   SourceId,
 } from "./types";
 
+export interface PlayLinkOptions {
+  refresh?: boolean;
+  /** 可选的请求级计时器。仅使用固定阶段名，不记录地址和用户信息。 */
+  measure?: <T>(stage: "episodes" | "sdk" | "web" | "fallback", run: () => Promise<T>) => Promise<T>;
+}
+
 /**
  * 取源层统一接口。两个实现：
  *  - fixtures（固定数据模式：MINGDRAMA_FIXED_DATA=1，自动化测试用，不访问网络）
@@ -38,7 +44,7 @@ export interface SourceAdapter {
     ep: number,
     quality: string,
     userId: string,
-    opts?: { refresh?: boolean },
+    opts?: PlayLinkOptions,
   ): Promise<PlayLinkResult>;
   downloadLinks(id: string, eps: number[], quality: string, fileNames: string[]): Promise<DownloadItem[]>;
   sequel(id: string): Promise<SeriesSummary[]>;

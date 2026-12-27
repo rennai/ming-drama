@@ -7,6 +7,8 @@ import { hasVisitedNonPlayRoute, readLastNonPlayPath, SiteShell } from "@/compon
 import { useSession, useToast } from "@/components/providers";
 import { api, routeId, withSource, type Prefs } from "@/lib/client";
 import { getSeriesPlayPref, patchSeriesPlayPref, seriesPrefKey } from "@/lib/series-play-prefs";
+import { PlayLinkStatus } from "@/components/play-link-status";
+import { readPreload, requestPlayLink } from "@/lib/media/play-link-client";
 import type { PlayLinkResponse } from "@/lib/play-link";
 import type { DownloadItem, SeriesDetail } from "@/lib/source/types";
 import { saveMedia } from "@/lib/media/save";
@@ -58,41 +60,9 @@ import type { TvCommandPayload, TvDeviceSummary, TvPlaybackStatus } from "@/lib/
 const SPEEDS = ["0.5×", "0.75×", "1.0×", "1.25×", "1.5×", "2.0×"];
 const QUALITIES = ["auto", "1080P", "720P", "540P"] as const;
 const RANGE_SIZE = 50;
-const PRELOAD_TTL_MS = 8 * 60_000;
 const RETRY_COOLDOWN_MS = 3_000;
 const DETAIL_TTL_MS = 120_000;
 
-/** 下一集预热缓存：切集时直接复用，省掉一次服务端取链往返 */
-const preloadCache = new Map<string, { link: PlayLinkResponse; ts: number }>();
-/** 在途取链请求去重表：避免预取与切集并发打重复 /link */
-const linkInFlight = new Map<string, Promise<PlayLinkResponse>>();
-
-function requestPlayLink(
-  cacheKey: string,
-  sid: string,
-  ep: number,
-  quality: string,
-  source?: string,
-  bypassCache = false,
-  nativeHevc?: boolean,
-): Promise<PlayLinkResponse> {
-  if (!bypassCache) {
-    const existing = linkInFlight.get(cacheKey);
-    if (existing) return existing;
-  }
-  const promise = api
-    .post<PlayLinkResponse>(withSource(`/api/series/${sid}/link`, source), {
-      ep,
-      quality,
-      ...(bypassCache ? { refresh: true } : {}),
-      ...(nativeHevc === undefined ? {} : { nativeHevc }),
-    })
-    .finally(() => {
-      if (linkInFlight.get(cacheKey) === promise) linkInFlight.delete(cacheKey);
-    });
-  linkInFlight.set(cacheKey, promise);
-  return promise;
-}
 /** 剧集详情与收藏态内存缓存：同剧进入/重挂载首帧即有封面与选集，消除黑屏闪烁 */
 const detailCache = new Map<string, { data: SeriesDetail; ts: number }>();
 const favCache = new Map<string, boolean>();
@@ -133,24 +103,6 @@ function writeDetailCache(seriesKey: string, data: SeriesDetail): void {
   detailCache.set(seriesKey, { data, ts: Date.now() });
 }
 
-function readPreload(cacheKey: string): PlayLinkResponse | null {
-  const hit = preloadCache.get(cacheKey);
-  if (!hit) return null;
-  if (Date.now() - hit.ts > PRELOAD_TTL_MS) {
-    preloadCache.delete(cacheKey);
-    return null;
-  }
-  return hit.link;
-}
-
-function writePreload(cacheKey: string, link: PlayLinkResponse): void {
-  if (preloadCache.size >= 16) {
-    const oldest = preloadCache.keys().next().value;
-    if (oldest) preloadCache.delete(oldest);
-  }
-  preloadCache.set(cacheKey, { link, ts: Date.now() });
-}
-
 /** 读取元素当前计算后的 translateY 偏移，用于回弹中途二次落指无缝接住 */
 function readTranslateY(el: HTMLElement | null): number {
   if (!el || typeof window === "undefined") return 0;
@@ -180,7 +132,7 @@ interface EpPlayState {
   started: boolean;
   playing: boolean;
   videoReady: boolean;
-  soft: "idle" | "loading" | "active" | "failed";
+  soft: "idle" | "downloading" | "loading" | "active" | "failed";
   softFallbackUrl: string;
   softAttempt: number;
 }
@@ -550,7 +502,7 @@ export default function PlayPage() {
     (castPlaintextOverride?.epKey === epKey ? castPlaintextOverride.url : "") || autoCastFallbackUrl;
   const useSoft = castOverrideUrl ? false : rawUseSoft;
   const activePlaySrc = castOverrideUrl || play.src;
-  const softFailed = !castOverrideUrl && soft === "failed";
+  const softFailed = useSoft && soft === "failed";
 
   const episodes = useMemo(() => detail?.episodes ?? [], [detail]);
   const total = detail?.summary.totalEps ?? 0;
@@ -633,57 +585,14 @@ export default function PlayPage() {
     [resumeRow, cur, epKey],
   );
 
-  const fetchLink = useCallback(
-    async (q: string, opts?: { bypassCache?: boolean; forceStart?: boolean }) => {
-      const cacheKey = `${epKey}:${q}`;
-      const cached = opts?.bypassCache ? null : readPreload(cacheKey);
-      if (cached) {
-        patchLink({ link: cached, locked: false, failMsg: "", loading: false });
-        if (opts?.forceStart || autoStartNextEp || shouldAutoPlayOnEnter()) {
-          autoStartNextEp = false;
-          desiredPlayRef.current = { key: epKey, want: true, ts: Date.now() };
-          patchPlay({ started: true, playing: true });
-        }
-        return;
-      }
-      patchLink({ loading: true, failMsg: "" });
-      try {
-        const r = await requestPlayLink(cacheKey, sid, cur, q, source, Boolean(opts?.bypassCache), nativeHevc);
-        if (r.unplayable) {
-          patchLink({
-            link: null,
-            locked: true,
-            failMsg: r.unplayableReason ?? (r as { reason?: string }).reason ?? "该集无法在浏览器播放",
-            loading: false,
-          });
-          return;
-        }
-        writePreload(cacheKey, r);
-        patchLink({ link: r, locked: false, failMsg: "", loading: false });
-        if (opts?.forceStart || autoStartNextEp || shouldAutoPlayOnEnter()) {
-          autoStartNextEp = false;
-          desiredPlayRef.current = { key: epKey, want: true, ts: Date.now() };
-          patchPlay({ started: true, playing: true });
-        }
-      } catch (e) {
-        patchLink({
-          link: null,
-          locked: true,
-          failMsg: e instanceof Error ? e.message : "取链失败",
-          loading: false,
-        });
-      }
-    },
-    [epKey, sid, cur, source, nativeHevc, patchLink, patchPlay],
-  );
-
-  // 切集/切清晰度后触发取链；冷进入不等 detail（与详情请求并行发出，0003 §2.1），
-  // 待 detail 回来若发现是锁定集，isLockedEp 分支直接覆盖为锁定态展示
+  // 首次进入、切集、切画质和手动重试共用同一个请求入口。切走后忽略旧响应。
+  const [retryCount, setRetryCount] = useState(0);
+  const lastRetryCount = useRef(0);
   useEffect(() => {
     if (isLockedEp) return;
     let cancelled = false;
-    const cacheKey = `${epKey}:${quality}`;
-    const cached = readPreload(cacheKey);
+    const refresh = lastRetryCount.current !== retryCount;
+    lastRetryCount.current = retryCount;
     const applyResult = (r: PlayLinkResponse) => {
       if (cancelled) return;
       if (r.unplayable) {
@@ -695,21 +604,15 @@ export default function PlayPage() {
         });
         return;
       }
-      writePreload(cacheKey, r);
       patchLink({ link: r, locked: false, failMsg: "", loading: false });
-      if (autoStartNextEp || shouldAutoPlayOnEnter()) {
+      const intent = desiredPlayRef.current;
+      if (refresh || autoStartNextEp || shouldAutoPlayOnEnter() || (intent.key === epKey && intent.want)) {
         autoStartNextEp = false;
         desiredPlayRef.current = { key: epKey, want: true, ts: Date.now() };
         patchPlay({ started: true, playing: true });
       }
     };
-    if (cached) {
-      queueMicrotask(() => applyResult(cached));
-      return () => {
-        cancelled = true;
-      };
-    }
-    requestPlayLink(cacheKey, sid, cur, quality, source, false, nativeHevc)
+    requestPlayLink(sid, cur, quality, source, nativeHevc, refresh)
       .then(applyResult)
       .catch((e) => {
         if (cancelled) return;
@@ -723,7 +626,7 @@ export default function PlayPage() {
     return () => {
       cancelled = true;
     };
-  }, [isLockedEp, epKey, sid, cur, source, quality, nativeHevc, patchLink, patchPlay]);
+  }, [isLockedEp, epKey, sid, cur, source, quality, nativeHevc, retryCount, patchLink, patchPlay]);
 
   const prevPlayable = useCallback(
     (from: number): number | null => {
@@ -758,11 +661,10 @@ export default function PlayPage() {
     (targetEp: number | null) => {
       if (!targetEp || !detail) return;
       const cacheKey = `${seriesKey}:${targetEp}:${quality}`;
-      if (readPreload(cacheKey) || linkInFlight.has(cacheKey)) return;
-      requestPlayLink(cacheKey, sid, targetEp, quality, source, false, nativeHevc)
+      if (readPreload(cacheKey)) return;
+      requestPlayLink(sid, targetEp, quality, source, nativeHevc)
         .then((r) => {
           if (!r.unplayable && r.url) {
-            writePreload(cacheKey, r);
             // 通知预解密 effect 重新评估（慢取链完成补触发，0003 审查 P2-9）
             setPreloadTick((n) => n + 1);
           }
@@ -1174,6 +1076,7 @@ export default function PlayPage() {
     const prev = appliedVideoRef.current;
     const needLoad = prev.epKey !== epKey || prev.src !== nativeVideoSrc;
     if (needLoad) {
+      if (prev.epKey === epKey) patchPlay({ videoReady: false });
       unlockingVideoRef.current = false;
       suppressPauseUntilRef.current = Date.now() + 500;
       if (video.srcObject) video.srcObject = null;
@@ -1196,7 +1099,7 @@ export default function PlayPage() {
     if (desiredPlayRef.current.key === epKey && desiredPlayRef.current.want) {
       attemptNativePlay(video, epKey);
     }
-  }, [epKey, useSoft, nativeVideoSrc, attemptNativePlay]);
+  }, [epKey, useSoft, nativeVideoSrc, attemptNativePlay, patchPlay]);
 
   // 软解控制面就绪时按期望态起播一次
   useEffect(() => {
@@ -1228,7 +1131,7 @@ export default function PlayPage() {
     let disposed = false;
     const controller = new AbortController();
     let engine: MediaControls | null = null;
-    patchPlay({ soft: "loading" });
+    patchPlay({ soft: play.file ? "loading" : "downloading", videoReady: false });
     (async () => {
       try {
         const file: Blob =
@@ -1242,6 +1145,7 @@ export default function PlayPage() {
             return response.blob();
           }));
         if (disposed) return;
+        if (!play.file) patchPlay({ soft: "loading" });
         const controls = await startSoftPlayer({
           video,
           file,
@@ -1258,7 +1162,10 @@ export default function PlayPage() {
             },
             play: () => {
               if (disposed) return;
-              latest.current.syncMediaPlaying(true, true);
+              latest.current.syncMediaPlaying(true);
+            },
+            firstFrame: () => {
+              if (!disposed) patchPlay({ videoReady: true });
             },
             pause: () => {
               if (disposed) return;
@@ -1281,7 +1188,7 @@ export default function PlayPage() {
         }
         engine = controls;
         mediaRef.current = controls;
-        patchPlay({ soft: "active", videoReady: true });
+        patchPlay({ soft: "active" });
       } catch (error) {
         if (disposed) return;
         console.error("[play] 软解启动失败", error);
@@ -1466,9 +1373,9 @@ export default function PlayPage() {
     const idx = QUALITIES.indexOf(quality as (typeof QUALITIES)[number]);
     const next = QUALITIES[(idx + 1) % QUALITIES.length]!;
     updateQuality(next);
-    void fetchLink(next, { bypassCache: false, forceStart: started });
+    patchLink({ loading: true, failMsg: "", locked: false });
     wakeUi();
-  }, [quality, updateQuality, fetchLink, started, wakeUi]);
+  }, [quality, updateQuality, patchLink, wakeUi]);
 
   const toggleFullscreen = useCallback(() => {
     if (document.fullscreenElement) {
@@ -2269,10 +2176,10 @@ export default function PlayPage() {
       if (q === quality) return;
       setCastPlaintextOverride(null);
       updateQuality(q);
-      void fetchLink(q, { bypassCache: false, forceStart: started });
+      patchLink({ loading: true, failMsg: "", locked: false });
       wakeUi();
     },
-    [quality, updateQuality, fetchLink, started, wakeUi],
+    [quality, updateQuality, patchLink, wakeUi],
   );
 
   const handleTriggerCast = useCallback(async () => {
@@ -2326,8 +2233,12 @@ export default function PlayPage() {
     [toast],
   );
 
-  const isBusy = !castOverrideUrl && (play.progress !== null || soft === "loading");
   const hasError = Boolean(isLockedEp || locked || (!castOverrideUrl && (play.error || softFailed)) || failMsg);
+  const waitingForFrame = started && playing && !videoReady && Boolean(activePlaySrc);
+  const preparingSoft = useSoft && (soft === "downloading" || soft === "loading");
+  const isBusy = !hasError && !castOverrideUrl && (
+    linkLoading || play.progress !== null || preparingSoft || waitingForFrame
+  );
   const uiVis = hasError || !playing || ui || sheet || moreSheet || castSheet || scrubbing || isBusy;
   const narrowChromeVis = hasError || !cleanScreen;
   const showBigPlay = !hasError && !playing && !isBusy && !linkLoading;
@@ -2335,7 +2246,7 @@ export default function PlayPage() {
 
   const qualityLabel = quality === "auto" ? "自动" : quality;
   const showSwipeSlots = swipePhase !== "idle";
-  const showVideo = Boolean(!isLockedEp && !locked && started && activePlaySrc && (useSoft ? soft === "active" : videoReady));
+  const showVideo = Boolean(!isLockedEp && !locked && started && activePlaySrc && videoReady);
   const isDescExpanded = descExpanded?.epKey === epKey && descExpanded.open;
   const serial = detail?.summary.status === "serial";
   const statusUnknown = Boolean(detail?.summary.statusUnknown);
@@ -2524,25 +2435,38 @@ export default function PlayPage() {
               )}
             </div>
 
-            {/* 等待态：加密流解密 / 软解加载解码器 */}
+            {/* 取链、下载、解密、软解初始化和首帧等待。只有已知进度时才展示进度条。 */}
             {isBusy && (
               <div
                 className="pbusy"
-                data-testid="decrypting"
+                role="status"
+                data-testid={linkLoading ? "link-loading" : play.progress !== null ? "decrypting" : "media-loading"}
                 onClick={stopProp}
                 onDoubleClick={stopProp}
                 onPointerDown={stopProp}
                 onPointerUp={stopProp}
               >
-                <b>{play.progress !== null ? `正在解密 ${play.progress}%` : "正在加载解码器…"}</b>
-                <div className="pbusy-bar">
-                  <i style={{ width: `${play.progress ?? 35}%` }} />
-                </div>
-                <div className="pbusy-sub">
-                  {play.progress !== null
-                    ? "这一集是加密流，在本机解密后播放"
-                    : "这台设备的浏览器不能直接播放这种编码，正在准备软解"}
-                </div>
+                {linkLoading ? (
+                  <PlayLinkStatus key={`${epKey}:${quality}:${retryCount}`} />
+                ) : play.progress !== null ? (
+                  <>
+                    <b>
+                      {play.phase === "decrypt" ? "正在本机解密" : "正在下载视频"}
+                      {play.phasePercent !== null ? ` ${play.phasePercent}%` : "…"}
+                    </b>
+                    {play.phasePercent !== null && (
+                      <div className="pbusy-bar">
+                        <i style={{ width: `${play.phasePercent}%` }} />
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <b>
+                    {preparingSoft
+                      ? soft === "downloading" ? "正在下载视频…" : "正在初始化解码器…"
+                      : "正在等待首帧…"}
+                  </b>
+                )}
               </div>
             )}
 
@@ -2618,8 +2542,8 @@ export default function PlayPage() {
                           return;
                         }
                         lastRetryAtRef.current = now;
-                        patchLink({ failMsg: "" });
-                        void fetchLink(quality, { bypassCache: true, forceStart: true });
+                        patchLink({ loading: true, locked: false, failMsg: "" });
+                        setRetryCount((n) => n + 1);
                         toast("已重试取链");
                       }
                     }}
