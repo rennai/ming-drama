@@ -14,6 +14,7 @@ import type { EpisodeDetail, SeriesDetail } from "@/lib/source/types";
 
 interface EpisodePanelProps {
   detail: SeriesDetail | null;
+  detailLoading: boolean;
   cur: number;
   total: number;
   updatedEps: number;
@@ -39,6 +40,7 @@ interface EpisodePanelProps {
 
 function EpisodePanelImpl({
   detail,
+  detailLoading,
   cur,
   total,
   updatedEps,
@@ -70,9 +72,12 @@ function EpisodePanelImpl({
     if (!grid || !btn) return;
     const target = btn.offsetTop - grid.clientHeight / 2 + btn.clientHeight / 2;
     grid.scrollTop = Math.max(0, target);
-  }, [cur, sheet, panelOpen, rangeIdx, isNarrow, epGridRef, curEpBtnRef]);
+  }, [cur, sheet, panelOpen, rangeIdx, isNarrow, epGridRef, curEpBtnRef, visibleEpisodes]);
 
   const serial = detail?.summary.status === "serial";
+  const episodeCount = serial
+    ? `更新至 ${updatedEps} / ${total} 集`
+    : `全 ${total} 集${detail?.summary.statusUnknown ? "" : " · 完结"}`;
 
   return (
     <>
@@ -80,10 +85,13 @@ function EpisodePanelImpl({
       <aside className={"epanel" + (sheet ? " open" : "") + (!panelOpen ? " collapsed" : "")}>
         <div className="epanel-inner">
           <div className="pinfo">
-            <h4 title={detail?.summary.title ?? ""}>{detail?.summary.title ?? ""}</h4>
+            <h4 title={detail?.summary.title}>
+              {detailLoading ? <span className="skel play-title-skel" aria-hidden /> : detail?.summary.title || "剧集详情"}
+            </h4>
             <div className="m">
+              {detailLoading && <span className="skel play-desc-skel" aria-hidden />}
               {detail?.summary.tags.length ? <span>{detail.summary.tags.join(" · ")}</span> : null}
-              <span>{serial ? `更新至 ${updatedEps} / ${total} 集` : `全 ${total} 集 · 完结`}</span>
+              {total > 0 && <span>{episodeCount}</span>}
               {detail?.publicData.score !== null && detail && (
                 <span className="hp">
                   <Ic n="star" s={11} fill="currentColor" /> {detail.publicData.score}
@@ -109,7 +117,7 @@ function EpisodePanelImpl({
             </button>
           </div>
           <div className="esub">
-            共 {total} 集{serial ? ` · 已更新 ${updatedEps} 集` : ""} · 正在看第 {cur} 集
+            {total > 0 && `共 ${total} 集 · `}{serial && `已更新 ${updatedEps} 集 · `}正在看第 {cur} 集
           </div>
           {ranges.length > 1 && (
             <div className="eranges">
@@ -125,6 +133,9 @@ function EpisodePanelImpl({
             </div>
           )}
           <div className="egrid" ref={epGridRef}>
+            {detailLoading && Array.from({ length: 15 }, (_, i) => (
+              <span key={i} className="skel" style={{ height: "var(--eg-h)" }} aria-hidden />
+            ))}
             {visibleEpisodes.map((e) => (
               <button
                 key={e.ep}

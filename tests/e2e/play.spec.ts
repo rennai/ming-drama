@@ -19,6 +19,15 @@ async function login(page: Page) {
   await page.waitForURL(`${BASE}/`, { timeout: 15000 });
 }
 
+async function mockSeriesPoster(page: Page) {
+  await page.route("**/test-assets/posters/p02_*", (route) =>
+    route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="100%" height="100%" fill="#86462d"/></svg>',
+    }),
+  );
+}
+
 test.describe("播放页交互与布局", () => {
   test.beforeEach(async ({ page }) => {
     await login(page);
@@ -321,10 +330,12 @@ test.describe("播放页交互与布局", () => {
   test("窄屏冷进入暂停态（未点过播放）直接下滑切集也自动播放", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "mobile", "移动端专属用例");
 
+    await mockSeriesPoster(page);
     await page.goto(`${BASE}/play/2/62`);
     await page.waitForSelector(".playpage");
     await expect(page.locator(".bigp")).toBeVisible();
 
+    await expect(page.locator(".stage-slide-cur .blur img")).toHaveJSProperty("naturalWidth", 300);
     const stageBox = (await page.locator(".stage").boundingBox())!;
     const cx = Math.round(stageBox.width / 2);
 
@@ -533,5 +544,79 @@ test("从详情点播软解视频，下载和解码器初始化分别提示，�
   } finally {
     video.resolve();
     decoder.resolve();
+  }
+});
+
+test("详情进入播放页时，取链和详情刷新尚未完成也能展示封面、剧名和集数", async ({ page }, testInfo) => {
+  await login(page);
+  await mockSeriesPoster(page);
+  await page.goto(`${BASE}/series/2`);
+  const ep = page.locator(".epgrid [data-ep='61']");
+  await ep.waitFor();
+  const resume = Promise.withResolvers<void>();
+  await page.route("**/api/series/2", async (route) => {
+    await resume.promise;
+    await route.continue();
+  });
+  await page.route("**/api/series/2/link*", async (route) => {
+    await resume.promise;
+    await route.continue();
+  });
+  try {
+    await ep.click();
+    await expect(page.getByTestId("link-loading")).toBeVisible();
+    const poster = page.locator(".stage-slide-cur .frame img");
+    await expect(poster).toHaveJSProperty("naturalWidth", 300, { timeout: 2000 });
+    await expect(poster).toBeVisible();
+    if (testInfo.project.name === "mobile") {
+      await expect(page.locator(".pvtop-back")).toContainText("第61集");
+      await expect(page.locator(".pvinfo-title")).toContainText("重生七零");
+      await expect(page.locator(".pvinfo-snippet")).toBeVisible();
+      await expect(page.locator(".pvdock-ep")).toContainText("更新至62集");
+    } else {
+      await expect(page.locator(".svtop .t")).toContainText("重生七零");
+      await expect(page.locator(".egrid .eg.cur")).toHaveText("61");
+    }
+    resume.resolve();
+    await expect(page.locator(".stage video")).toHaveCSS("opacity", "1");
+    await expect(page.locator(".stage-slide-cur .frame")).toHaveCount(0);
+  } finally {
+    resume.resolve();
+  }
+});
+
+test("直接进入播放页先显示占位和真实集数，封面失败后停止流光", async ({ page }, testInfo) => {
+  await login(page);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const detail = Promise.withResolvers<void>();
+  const link = Promise.withResolvers<void>();
+  await page.route("**/api/series/2", async (route) => {
+    await detail.promise;
+    await route.continue();
+  });
+  await page.route("**/api/series/2/link*", async (route) => {
+    await link.promise;
+    await route.continue();
+  });
+  await page.route("**/test-assets/posters/*", (route) => route.abort());
+  try {
+    await page.goto(`${BASE}/play/2/61`);
+    await expect(page.getByTestId("link-loading")).toBeVisible();
+    const placeholder = page.locator(".stage-slide-cur .frame .skel");
+    await expect(placeholder).toBeVisible({ timeout: 2000 });
+    expect(await placeholder.evaluate((el) => getComputedStyle(el, "::after").animationName)).toBe("none");
+    const mobile = testInfo.project.name === "mobile";
+    await expect(page.locator(mobile ? ".pvtop-back" : ".svtop .t")).toContainText(/第\s*61\s*集/);
+    await expect(page.locator(mobile ? ".pvinfo .skel" : ".pinfo .skel").first()).toBeVisible();
+    await expect(page.locator(".epanel")).not.toContainText("共 0 集");
+    detail.resolve();
+    await expect(page.locator(mobile ? ".pvinfo-title" : ".pinfo h4")).toContainText("重生七零");
+    await expect(placeholder).toBeHidden();
+    await expect(page.getByTestId("link-loading")).toBeVisible();
+    link.resolve();
+    await expect(page.locator(".bigp")).toBeVisible();
+  } finally {
+    detail.resolve();
+    link.resolve();
   }
 });

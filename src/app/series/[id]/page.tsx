@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { favCache, writeDetailCache } from "@/lib/media/play-detail-cache";
 import { preparePlayLink } from "@/lib/media/play-link-client";
 import { PlayLinkStatus } from "@/components/play-link-status";
 import { SiteShell } from "@/components/shell";
@@ -64,9 +65,13 @@ export default function SeriesPage() {
   const qOverride = qState.key === prefKey ? qState.value : (getSeriesPlayPref(prefKey).quality ?? null);
   const q = qOverride ?? prefs.defaultQuality ?? "auto";
   const openEpisode = (ep: number, id = sid, src = source) => {
-    const quality = id === sid && src === source
-      ? q
-      : getSeriesPlayPref(seriesPrefKey(id, src)).quality ?? prefs.defaultQuality ?? "auto";
+    const targetKey = seriesPrefKey(id, src);
+    const sameSeries = targetKey === prefKey;
+    if (sameSeries && d) {
+      writeDetailCache(targetKey, d);
+      if (fav !== null) favCache.set(targetKey, fav);
+    }
+    const quality = sameSeries ? q : getSeriesPlayPref(targetKey).quality ?? prefs.defaultQuality ?? "auto";
     preparePlayLink(id, ep, quality, src);
     startOpening(() => router.push(withSource(`/play/${id}/${ep}`, src)));
   };

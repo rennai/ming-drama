@@ -8,6 +8,7 @@ import { useSession, useToast } from "@/components/providers";
 import { api, routeId, withSource, type Prefs } from "@/lib/client";
 import { getSeriesPlayPref, patchSeriesPlayPref, seriesPrefKey } from "@/lib/series-play-prefs";
 import { PlayLinkStatus } from "@/components/play-link-status";
+import { favCache, readDetailCache, writeDetailCache } from "@/lib/media/play-detail-cache";
 import { readPreload, requestPlayLink } from "@/lib/media/play-link-client";
 import type { PlayLinkResponse } from "@/lib/play-link";
 import type { DownloadItem, SeriesDetail } from "@/lib/source/types";
@@ -30,6 +31,7 @@ import {
   type VelocitySample,
 } from "@/lib/media/swipe-physics";
 import { PlayProgress } from "./_components/play-progress";
+import { StagePoster } from "./_components/stage-poster";
 import { EpisodePanel } from "./_components/episode-panel";
 import { MoreSheet } from "./_components/more-sheet";
 import { CastSheet } from "./_components/cast-sheet";
@@ -61,11 +63,6 @@ const SPEEDS = ["0.5×", "0.75×", "1.0×", "1.25×", "1.5×", "2.0×"];
 const QUALITIES = ["auto", "1080P", "720P", "540P"] as const;
 const RANGE_SIZE = 50;
 const RETRY_COOLDOWN_MS = 3_000;
-const DETAIL_TTL_MS = 120_000;
-
-/** 剧集详情与收藏态内存缓存：同剧进入/重挂载首帧即有封面与选集，消除黑屏闪烁 */
-const detailCache = new Map<string, { data: SeriesDetail; ts: number }>();
-const favCache = new Map<string, boolean>();
 
 /** 跨 [ep] 动态路由重挂载保留「页内切集/连播自动起播」意图 */
 let autoStartNextEp = false;
@@ -83,24 +80,6 @@ function audioPrefsPatch(): Partial<Prefs> | null {
   if (lastVolume !== null) patch.volume = lastVolume;
   if (lastMutedTouched) patch.muted = lastMuted;
   return patch.volume !== undefined || patch.muted !== undefined ? patch : null;
-}
-
-function readDetailCache(seriesKey: string): SeriesDetail | null {
-  const hit = detailCache.get(seriesKey);
-  if (!hit) return null;
-  if (Date.now() - hit.ts > DETAIL_TTL_MS) {
-    detailCache.delete(seriesKey);
-    return null;
-  }
-  return hit.data;
-}
-
-function writeDetailCache(seriesKey: string, data: SeriesDetail): void {
-  if (detailCache.size >= 16) {
-    const oldest = detailCache.keys().next().value;
-    if (oldest) detailCache.delete(oldest);
-  }
-  detailCache.set(seriesKey, { data, ts: Date.now() });
 }
 
 /** 读取元素当前计算后的 translateY 偏移，用于回弹中途二次落指无缝接住 */
@@ -192,6 +171,9 @@ export default function PlayPage() {
     return cached ? { key: seriesKey, data: cached } : { key: "", data: null };
   });
   const detail = detailState.key === seriesKey ? detailState.data : readDetailCache(seriesKey);
+
+  const detailLoading = !detail && detailState.key !== seriesKey;
+  const cover = detail?.summary.cover;
 
   const [linkState, setLinkState] = useState<EpLinkState>(() => emptyLinkState(epKey));
   const activeLink = linkState.key === epKey ? linkState : emptyLinkState(epKey);
@@ -534,10 +516,13 @@ export default function PlayPage() {
     api
       .get<SeriesDetail>(withSource(`/api/series/${sid}`, source))
       .then((d) => {
+        if (cancelled) return;
         writeDetailCache(seriesKey, d);
-        if (!cancelled) setDetailState({ key: seriesKey, data: d });
+        setDetailState({ key: seriesKey, data: d });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!cancelled) setDetailState({ key: seriesKey, data: readDetailCache(seriesKey) });
+      });
     api
       .get<{ items: { seriesId: string }[]; favorited?: boolean }>(
         `/api/favorites?seriesId=${encodeURIComponent(sid)}&source=${encodeURIComponent(source ?? "hongguo")}`,
@@ -2264,7 +2249,7 @@ export default function PlayPage() {
     );
   }, [activeTvId, tvDevices, activeTvStatus]);
   const isAnyCastActive = Boolean(activeTvId) || castState === "connected";
-  const epSummaryText = detail
+  const epSummaryText = detail && total > 0
     ? serial
       ? `选集 · 更新至${updatedEps}集 / 共${total}集`
       : `选集 · 全${total}集${statusUnknown ? "" : " · 已完结"}`
@@ -2278,7 +2263,6 @@ export default function PlayPage() {
             className={"stage" + (!uiVis && playing ? " idle" : "") + (showSwipeSlots ? " swiping" : "")}
             data-testid="stage"
             ref={stageRef}
-            style={{ "--pf": `url('${detail?.summary.cover ?? ""}')` } as React.CSSProperties}
             onPointerDown={onStagePointerDown}
             onPointerMove={onStagePointerMove}
             onPointerUp={(e) => finishNarrowGesture(e, false)}
@@ -2298,8 +2282,7 @@ export default function PlayPage() {
             <div className="stage-track" ref={trackRef}>
               {showSwipeSlots && prevEp && (
                 <div className="stage-slide stage-slide-prev" aria-hidden="true">
-                  <div className="blur" />
-                  <div className="frame" />
+                  <StagePoster cover={cover} loading={detailLoading} />
                   <div className="stage-peek">
                     <span className="stage-peek-ep">第 {prevEp} 集</span>
                     {detail?.summary.title && <span className="stage-peek-title">{detail.summary.title}</span>}
@@ -2307,8 +2290,7 @@ export default function PlayPage() {
                 </div>
               )}
               <div className="stage-slide stage-slide-cur">
-                <div className="blur" />
-                {!videoReady && <div className="frame" />}
+                <StagePoster cover={cover} loading={detailLoading} showCover={!showVideo} />
                 <video
                   ref={(el) => {
                     videoRef.current = el;
@@ -2425,8 +2407,7 @@ export default function PlayPage() {
               </div>
               {showSwipeSlots && nextEp && (
                 <div className="stage-slide stage-slide-next" aria-hidden="true">
-                  <div className="blur" />
-                  <div className="frame" />
+                  <StagePoster cover={cover} loading={detailLoading} />
                   <div className="stage-peek">
                     <span className="stage-peek-ep">第 {nextEp} 集</span>
                     {detail?.summary.title && <span className="stage-peek-title">{detail.summary.title}</span>}
@@ -2617,7 +2598,8 @@ export default function PlayPage() {
                 <Ic n="chevron-left" s={15} />
               </button>
               <span className="t">
-                {detail?.summary.title ?? ""} · 第 {cur} 集{isLockedEp ? "(锁定)" : ""}
+                {detailLoading && <span className="skel play-title-skel" aria-hidden />}
+                {detail?.summary.title && `${detail.summary.title} · `}第 {cur} 集{isLockedEp ? "(锁定)" : ""}
               </span>
               <button
                 className="vbtn vicon"
@@ -2675,10 +2657,17 @@ export default function PlayPage() {
                         </span>
                       </button>
                     )}
-                    <button type="button" className="pvinfo-title" onClick={openDetail} aria-label="详情">
-                      <span>{detail?.summary.title ?? ""}</span>
-                      <Ic n="chevron-right" s={15} />
-                    </button>
+                    {detailLoading ? (
+                      <>
+                        <span className="skel play-title-skel" aria-hidden />
+                        <span className="skel play-desc-skel" aria-hidden />
+                      </>
+                    ) : (
+                      <button type="button" className="pvinfo-title" onClick={openDetail} aria-label="详情">
+                        <span>{detail?.summary.title || "剧集详情"}</span>
+                        <Ic n="chevron-right" s={15} />
+                      </button>
+                    )}
                     {(detail?.desc || detail?.summary.tags.length) && (
                       <div className={"pvinfo-desc" + (isDescExpanded ? " expanded" : "")}>
                         {isDescExpanded ? (
@@ -2877,6 +2866,7 @@ export default function PlayPage() {
           {/* 选集与信息面板（memo 隔离，播放期间零重渲染；内层 .epanel-inner 定宽防折叠挤压，0002 §2.1/§2.2） */}
           <EpisodePanel
             detail={detail}
+            detailLoading={detailLoading}
             cur={cur}
             total={total}
             updatedEps={updatedEps}
