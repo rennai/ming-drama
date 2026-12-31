@@ -48,7 +48,7 @@
   --ep-h: 40px;
   --eg-h: 46px;
   --wcard-w: 148px;
-  --thumb-w: 104px;
+  --thumb-w: 46px;
   --sk-w: 96px;
   --linkrow-py: 15px;
   --setrow-py: 13px;
@@ -224,7 +224,7 @@ html[data-scale="large"] {
   --ep-h: 44px;
   --eg-h: 50px;
   --wcard-w: 160px;
-  --thumb-w: 112px;
+  --thumb-w: 52px;
   --sk-w: 110px;
   --linkrow-py: 17px;
   --setrow-py: 15px;

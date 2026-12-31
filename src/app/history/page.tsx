@@ -127,11 +127,6 @@ export default function HistoryPage() {
             <div className="thumb" onClick={() => go(withSource(`/play/${h.seriesId}/${h.lastEp}`, h.source))}>
               <PosterImg src={h.cover} alt={h.title} />
               {h.redDots > 0 ? <span className="bdg up">+{h.redDots} 新集</span> : null}
-              {!h.done && (
-                <div className="prog">
-                  <i style={{ width: `${pc * 100}%` }} />
-                </div>
-              )}
             </div>
             <div className="li">
               <b>{h.title}</b>

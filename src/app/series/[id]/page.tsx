@@ -17,7 +17,7 @@ import { getSeriesPlayPref, patchSeriesPlayPref, seriesPrefKey } from "@/lib/ser
 import type { DownloadItem, SeriesDetail } from "@/lib/source/types";
 import { saveMedia } from "@/lib/media/save";
 
-/** 剧集详情（design.md §5.5）：元信息、选集与选择模式、按所选直接下载、收藏、下一季 */
+/** 剧集详情（design.md §5.5）：元信息、选集与选择模式、按所选直接下载、收藏、系列剧 */
 
 interface Detail extends SeriesDetail {
   publicData: {
@@ -37,6 +37,15 @@ function friendlyDetailError(e: unknown): string {
   if (/WEB_HTTP_5|HTTP_5/.test(m)) return "红果官网暂时不可用，请稍后重试";
   if (/限流|不可用|不存在|下架|风控/.test(m)) return m;
   return "详情获取失败，请重试";
+}
+
+/** 规范化系列剧列表项的热度文案；空/占位符或与集数重复的状态文案返回空串 */
+function formatSeriesHeat(heat: string): string {
+  const t = heat.trim();
+  if (!t || t === "—" || t === "-") return "";
+  if (/^[\d.]+[万亿]?$/.test(t)) return `${t}热度`;
+  if (/(?:全|共|更新至)\s*\d+\s*集|^(?:完结|已完结|连载中?)$/.test(t)) return "";
+  return t;
 }
 
 export default function SeriesPage() {
@@ -101,7 +110,7 @@ export default function SeriesPage() {
 
   useEffect(() => {
     if (!sid) return; // 路由参数未就绪时不发请求
-    // 并行拉数（0003 计划 §2.1）：详情、收藏态、观看进度互不等待；下一季改为点开弹层时懒加载，减少无效搜网页请求
+    // 并行拉数（0003 计划 §2.1）：详情、收藏态、观看进度互不等待；系列剧改为点开弹层时懒加载，减少无效搜网页请求
     let cancelled = false;
     api
       .get<Detail>(withSource(`/api/series/${sid}`, source))
@@ -312,7 +321,7 @@ export default function SeriesPage() {
               <Ic n="heart" s={13} fill={fav ? "currentColor" : "none"} /> {fav ? "已收藏" : "收藏"}
             </button>
             <button className="btn2" onClick={() => setSeqOpen(true)}>
-              下一季
+              系列剧
             </button>
           </div>
           <div className="qchips">
@@ -370,7 +379,7 @@ export default function SeriesPage() {
               <button onClick={downloadSel} disabled={dlBusy}>
                 <Ic n="download" s={13} /> {dlLabel ?? "下载选中"}
               </button>
-              <button onClick={() => setSeqOpen(true)}>下一季</button>
+              <button onClick={() => setSeqOpen(true)}>系列剧</button>
             </div>
           </div>
           <p className={"desc" + (exp ? "" : " clamp")} style={{ marginTop: 8 }} onClick={() => setExp(!exp)}>
@@ -409,69 +418,71 @@ export default function SeriesPage() {
           </div>
         </div>
       </div>
-      {/* 下一季弹层（宽屏居中、窄屏底抽屉） */}
+      {/* 系列剧弹层（宽屏居中、窄屏底抽屉） */}
       {seqOpen && (
-        <Modal title="查找下一季" onClose={() => setSeqOpen(false)}>
+        <Modal title="系列剧" className="modal-wide" onClose={() => setSeqOpen(false)}>
           {seqLoading && seq.length === 0 ? (
             <div className="emptyhint" style={{ padding: "16px 0" }}>
-              正在查找疑似续作…
+              正在查找系列剧…
             </div>
           ) : seq.length === 0 ? (
             <div className="emptyhint" style={{ padding: "16px 0" }}>
-              未找到疑似续作
+              未找到同系列剧集
             </div>
           ) : (
             <div>
-              {seq.map((s) => (
-                <div className="lrow" key={`${s.source}-${s.id}`}>
-                  <div
-                    className="thumb"
-                    onClick={() => {
-                      setSeqOpen(false);
-                      router.push(withSource(`/series/${s.id}`, s.source));
-                    }}
-                  >
-                    <PosterImg src={s.cover} alt={s.title} />
-                  </div>
-                  <div
-                    className="li"
-                    style={{ cursor: "pointer" }}
-                    onClick={() => {
-                      setSeqOpen(false);
-                      router.push(withSource(`/series/${s.id}`, s.source));
-                    }}
-                  >
-                    <b>{s.title}</b>
-                    <div className="m2">
-                      {s.tags.length > 0 && <span>{s.tags.join("·")}</span>}
-                      <span>
-                        {s.statusUnknown
-                          ? s.totalEps > 0
-                            ? `共 ${s.totalEps} 集`
-                            : "未知状态"
-                          : s.status === "serial"
-                            ? s.updatedEps > 0
-                              ? `更新至 ${s.updatedEps} 集`
-                              : "连载"
-                            : s.totalEps > 0
-                              ? `全 ${s.totalEps} 集`
-                              : "完结"}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="acts">
-                    <button
-                      className="btn pri"
+              {seq.map((s) => {
+                const epText = s.statusUnknown
+                  ? s.totalEps > 0
+                    ? `共 ${s.totalEps} 集`
+                    : "未知状态"
+                  : s.status === "serial"
+                    ? s.updatedEps > 0
+                      ? `更新至 ${s.updatedEps} 集`
+                      : "连载"
+                    : s.totalEps > 0
+                      ? `全 ${s.totalEps} 集`
+                      : "完结";
+                const heatText = formatSeriesHeat(s.heat);
+                const secondary = heatText || (s.tags.length > 0 ? s.tags.slice(0, 2).join("·") : "");
+                return (
+                  <div className="lrow seqrow" key={`${s.source}-${s.id}`}>
+                    <div
+                      className="thumb"
                       onClick={() => {
                         setSeqOpen(false);
-                        openEpisode(1, s.id, s.source);
+                        router.push(withSource(`/series/${s.id}`, s.source));
                       }}
                     >
-                      播放
-                    </button>
+                      <PosterImg src={s.cover} alt={s.title} />
+                    </div>
+                    <div
+                      className="li"
+                      style={{ cursor: "pointer" }}
+                      onClick={() => {
+                        setSeqOpen(false);
+                        router.push(withSource(`/series/${s.id}`, s.source));
+                      }}
+                    >
+                      <b>{s.title}</b>
+                      <div className="m2">
+                        <span>{secondary ? `${epText} · ${secondary}` : epText}</span>
+                      </div>
+                    </div>
+                    <div className="acts">
+                      <button
+                        className="btn pri"
+                        onClick={() => {
+                          setSeqOpen(false);
+                          openEpisode(1, s.id, s.source);
+                        }}
+                      >
+                        播放
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </Modal>

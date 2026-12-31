@@ -16,10 +16,12 @@ const FOCUSABLE =
 
 export function Modal({
   title,
+  className,
   onClose,
   children,
 }: {
   title: string;
+  className?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -82,7 +84,7 @@ export function Modal({
         if (e.target === e.currentTarget) onCloseRef.current();
       }}
     >
-      <div className="modal" ref={modalRef} tabIndex={-1}>
+      <div className={className ? `modal ${className}` : "modal"} ref={modalRef} tabIndex={-1}>
         <div className="modal-hd">
           <b>{title}</b>
           <button type="button" className="modal-close" onClick={() => onCloseRef.current()}>

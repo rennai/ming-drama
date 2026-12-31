@@ -113,7 +113,7 @@ a{color:inherit;text-decoration:none}
 .bdg.free{background:var(--status-free);color:var(--status-contrast)}
 .prog{position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--media-track-prog);z-index:2}
 .prog i{display:block;height:100%;background:var(--accent)}
-.card b{display:block;font-size:var(--fs-base);margin:7px 0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:var(--fs-base);line-height:1.38;margin:7px 0 3px;word-break:break-word}
 /* 卡片元信息（红果发现页同构）：热度独占一行；标签为独立元素 flex-wrap 整体换行（用户定论 2026-11-25） */
 .card .hp{display:inline-flex;align-items:center;gap:3px;color:var(--accent-text);font-size:var(--fs-xs);margin-top:2px}
 .card .tgs{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:var(--fs-xs);color:var(--text-muted);margin-top:2px}
@@ -125,7 +125,7 @@ a{color:inherit;text-decoration:none}
 .wcard .cv{position:relative;border-radius:var(--radius-card);overflow:hidden;aspect-ratio:3/4;background:var(--bg-poster-placeholder)}
 .wcard .cv:not(.skel)::after{content:'';position:absolute;left:0;right:0;bottom:0;height:36%;background:var(--media-scrim-card);pointer-events:none;z-index:1}
 .wcard .cv img{width:100%;height:100%;object-fit:cover;transition:opacity .22s ease}
-.wcard b{display:block;font-size:var(--fs-base);margin:7px 0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.wcard b{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:var(--fs-base);line-height:1.38;margin:7px 0 3px;word-break:break-word}
 .wcard>span{font-size:var(--fs-xs);color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px}
 .wcard>span>span{white-space:nowrap}
 .wcard span .hp{color:var(--accent-text)}
@@ -366,14 +366,15 @@ a{color:inherit;text-decoration:none}
 .eg.cur{background:var(--accent);color:var(--accent-contrast);border-color:transparent;font-weight:700}
 .eg.wd{color:var(--text-muted);background:var(--bg-inset);border-color:transparent}
 .eg.lk{opacity:.3;text-decoration:line-through;cursor:not-allowed}
-/* 抽屉里的滚动列表（app 专属：详情页「下一季」抽屉，原型未画） */
+/* 抽屉里的滚动列表（app 专属：详情页「系列剧」抽屉，原型未画） */
 .cmts{flex:1;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:11px}
 .sheetbk{position:absolute;inset:0;background:var(--backdrop-sheet);z-index:8;animation:md-fade-in .18s ease both}
 /* 列表行 */
 .lrow{display:flex;align-items:center;gap:11px;padding:12px 0;border-bottom:1px solid var(--border-subtle)}
 .lrow:last-child{border-bottom:0}
-.lrow .thumb{width:var(--thumb-w);flex:none;position:relative;border-radius:9px;overflow:hidden;aspect-ratio:16/9;background:var(--media-bg);cursor:pointer}
+.lrow .thumb{width:var(--thumb-w);flex:none;position:relative;border-radius:var(--radius-sm);overflow:hidden;aspect-ratio:3/4;background:var(--media-bg);cursor:pointer}
 .lrow .thumb img{width:100%;height:100%;object-fit:cover}
+.lrow .thumb .bdg{top:3px;right:3px;max-width:calc(100% - 6px);padding:1px 3px;font-size:9.5px;line-height:1.25;border-radius:var(--radius-xs);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lrow .li{flex:1;min-width:0}
 .lrow .li b{display:block;font-size:var(--fs-base);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .lrow .li .m2{font-size:var(--fs-xs);color:var(--text-muted);margin-top:3px;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
@@ -381,6 +382,12 @@ a{color:inherit;text-decoration:none}
 .lrow .li .mprog i{display:block;height:100%;background:var(--accent)}
 .lrow .acts{display:flex;flex-direction:column;gap:6px;align-items:flex-end;flex:none}
 .lrow .acts .btn{padding:var(--btn-sm-py) var(--btn-sm-px);font-size:var(--btn-sm-fs)}
+/* 详情页「系列剧」列表行：左竖版海报 + 中完整标题与极简副标题 + 右播放按钮 */
+.lrow.seqrow{align-items:center;gap:12px;padding:10px 0}
+.lrow.seqrow .li{display:flex;flex-direction:column;justify-content:center;gap:6px}
+.lrow.seqrow .li b{font-size:var(--fs-md);font-weight:600;line-height:1.38;white-space:normal;overflow:visible;text-overflow:clip;word-break:break-word}
+.lrow.seqrow .li .m2{margin-top:0;font-size:var(--fs-xs);color:var(--text-muted);line-height:1.4}
+.lrow.seqrow .acts .btn{padding:7px 16px;font-size:var(--fs-sm)}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:var(--fs-sm);padding:var(--btn-py) var(--btn-px);border-radius:var(--radius-pill);border:1px solid var(--border-subtle);color:var(--text-secondary);white-space:nowrap}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 .btn.pri{background:var(--accent);color:var(--accent-contrast);border-color:transparent;font-weight:700}
@@ -482,8 +489,8 @@ a{color:inherit;text-decoration:none}
 /* ================= 宽屏形态(≥761px) ================= */
 @container site (min-width:761px){
  /* 宽屏标准态还原既有桌面尺度；大字态在桌面也同步温和放大 */
- :is(.app,.toast){--fs-2xs:10.5px;--fs-xs:11.5px;--fs-sm:12px;--fs-base:13.5px;--fs-md:14.5px;--fs-lg:16.5px;--fs-xl:24px;--chip-py:4px;--chip-px:13px;--btn-py:6px;--btn-px:14px;--btn-sm-py:4px;--btn-sm-px:10px;--btn-sm-fs:11.5px;--circle-btn:32px;--circle-ic:16px;--pg-size:32px;--ep-min:44px;--ep-h:36px;--eg-h:34px;--thumb-w:132px;--sk-w:130px;--linkrow-py:13px;--setrow-py:13px;--sw-w:34px;--sw-h:20px;--sw-thumb:14px;--sw-shift:14px;--mava-size:28px;--mine-ava-size:44px;--inp-fs:13px}
- html[data-scale="large"] :is(.app,.toast){--fs-2xs:12px;--fs-xs:13px;--fs-sm:14px;--fs-base:15.5px;--fs-md:16.5px;--fs-lg:18.5px;--fs-xl:27px;--chip-py:6px;--chip-px:15px;--btn-py:8px;--btn-px:16px;--btn-sm-py:6px;--btn-sm-px:13px;--btn-sm-fs:13px;--circle-btn:36px;--circle-ic:18px;--pg-size:36px;--ep-min:50px;--ep-h:40px;--eg-h:38px;--thumb-w:144px;--sk-w:146px;--linkrow-py:15px;--setrow-py:15px;--sw-w:40px;--sw-h:24px;--sw-thumb:18px;--sw-shift:16px;--mava-size:32px;--mine-ava-size:50px;--inp-fs:15px}
+ :is(.app,.toast){--fs-2xs:10.5px;--fs-xs:11.5px;--fs-sm:12px;--fs-base:13.5px;--fs-md:14.5px;--fs-lg:16.5px;--fs-xl:24px;--chip-py:4px;--chip-px:13px;--btn-py:6px;--btn-px:14px;--btn-sm-py:4px;--btn-sm-px:10px;--btn-sm-fs:11.5px;--circle-btn:32px;--circle-ic:16px;--pg-size:32px;--ep-min:44px;--ep-h:36px;--eg-h:34px;--thumb-w:50px;--sk-w:130px;--linkrow-py:13px;--setrow-py:13px;--sw-w:34px;--sw-h:20px;--sw-thumb:14px;--sw-shift:14px;--mava-size:28px;--mine-ava-size:44px;--inp-fs:13px}
+ html[data-scale="large"] :is(.app,.toast){--fs-2xs:12px;--fs-xs:13px;--fs-sm:14px;--fs-base:15.5px;--fs-md:16.5px;--fs-lg:18.5px;--fs-xl:27px;--chip-py:6px;--chip-px:15px;--btn-py:8px;--btn-px:16px;--btn-sm-py:6px;--btn-sm-px:13px;--btn-sm-fs:13px;--circle-btn:36px;--circle-ic:18px;--pg-size:36px;--ep-min:50px;--ep-h:40px;--eg-h:38px;--thumb-w:56px;--sk-w:146px;--linkrow-py:15px;--setrow-py:15px;--sw-w:40px;--sw-h:24px;--sw-thumb:18px;--sw-shift:16px;--mava-size:32px;--mine-ava-size:50px;--inp-fs:15px}
  html[data-scale="large"] :is(.chip,.btn,.more,.fmore,.rowbtns button,.bigplay,.srel-btn,.pvtop .dt,.pg,.card .hp,.wcard .hp,.dmeta .hp,.locktip,.desc) svg{width:1.05em;height:1.05em}
  html[data-scale="large"] .linkrow .arr{width:18px;height:18px}
  .mhead,.tabbar,.mhero,.mact,.pvrail,.pvfoot,.pvtop,.pvminibar,.pvdock,.pvsheet,.pv-exit-fs,.pvcast-pill,.sheetbk,.etabs .shclose{display:none!important}
@@ -618,6 +625,10 @@ a{color:inherit;text-decoration:none}
  .lrow .acts{flex-direction:row;align-items:center}
  .lrow .acts .btn{padding:var(--btn-py) var(--btn-px);font-size:12.5px}
  html[data-scale="large"] .lrow .acts .btn{font-size:var(--fs-sm)}
+ .lrow.seqrow{gap:14px}
+ .lrow.seqrow .li b{font-size:var(--fs-lg)}
+ .lrow.seqrow .li .m2{margin-top:0;font-size:var(--fs-sm)}
+ .lrow.seqrow .acts .btn{padding:7px 18px;font-size:var(--fs-sm)}
  /* 面板/设置 */
  .panelbox{margin-bottom:16px}
  .panelbox .pt{font-size:var(--fs-md);padding:13px 16px}
@@ -634,6 +645,7 @@ a{color:inherit;text-decoration:none}
  .ta{font-size:var(--inp-fs)}
  .modalbk{align-items:center;padding:16px}
  .modal{max-width:460px;border-radius:14px;border:1px solid var(--border-subtle);box-shadow:var(--shadow-modal);animation:md-modal-pop .2s cubic-bezier(.22,1,.36,1) both}
+ .modal.modal-wide{max-width:540px}
  .modal-bd{padding:16px}
  .ftool{padding:12px 16px;margin-bottom:18px}
  .frow{gap:8px}

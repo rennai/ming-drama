@@ -48,7 +48,7 @@ export const Card = memo(function Card({
         <Badge d={d} />
         {solo && <span className="bdg solo">独播</span>}
       </div>
-      <b>{d.title}</b>
+      <b title={d.title}>{d.title}</b>
       <span className="hp">
         <Ic n="flame" s={12} /> {d.heat}
       </span>
@@ -86,7 +86,7 @@ export function ContRow({ h }: { h: HistRowLike }) {
           <i style={{ width: `${pc * 100}%` }} />
         </div>
       </div>
-      <b>{h.title}</b>
+      <b title={h.title}>{h.title}</b>
       <span>
         <span>看到第 {h.lastEp} 集</span>
         <span className="hp">

@@ -235,7 +235,7 @@ test.describe("搜索页状态闭环", () => {
     await expect(page.locator(".srel .grid")).toHaveCount(0);
   });
 
-  test("详情页下一季弹层：加载中不闪空态、显示共 N 集并可点标题跳到续作", async ({ page }) => {
+  test("详情页系列剧弹层：加载中不闪空态、竖版封面与完整标题、显示集数与热度/标签并可点标题跳到续作", async ({ page }) => {
     let releaseSequel!: () => void;
     const gate = new Promise<void>((resolve) => {
       releaseSequel = resolve;
@@ -259,25 +259,49 @@ test.describe("搜索页状态闭环", () => {
               totalEps: 71,
               heat: "",
             },
+            {
+              id: "4",
+              source: "hongguo",
+              title: "重启七零，逐梦长空之风云再起完整标题测试",
+              cover: "/test-assets/posters/p03_changye.jpg",
+              tags: ["年代"],
+              status: "fin",
+              updatedEps: 80,
+              totalEps: 80,
+              heat: "4448万",
+            },
           ],
         }),
       });
     });
 
     await page.goto(`${BASE}/series/2`);
-    const nextBtn = page.locator('button:has-text("下一季"):visible');
+    const nextBtn = page.locator('button:has-text("系列剧"):visible');
     await expect(nextBtn).toBeVisible();
     await nextBtn.click();
 
     const modal = page.locator(".modal");
     await expect(modal).toBeVisible();
-    await expect(modal).toContainText("正在查找疑似续作…");
-    await expect(modal).not.toContainText("未找到疑似续作");
+    await expect(modal).toContainText("正在查找系列剧…");
+    await expect(modal).not.toContainText("未找到同系列剧集");
 
     releaseSequel();
     await expect(modal).toContainText("蜜梨传3");
-    await expect(modal).toContainText("共 71 集");
-    await modal.locator(".li").click();
+    await expect(modal).toContainText("共 71 集 · 甜宠");
+    await expect(modal).toContainText("重启七零，逐梦长空之风云再起完整标题测试");
+    await expect(modal).toContainText("全 80 集 · 4448万热度");
+
+    const thumbBox = await modal.locator(".lrow.seqrow .thumb").first().boundingBox();
+    expect(thumbBox).not.toBeNull();
+    expect(thumbBox!.height).toBeGreaterThan(thumbBox!.width);
+
+    const titleWhiteSpace = await modal
+      .locator(".lrow.seqrow .li b")
+      .first()
+      .evaluate((el) => getComputedStyle(el).whiteSpace);
+    expect(titleWhiteSpace).toBe("normal");
+
+    await modal.locator(".li").first().click();
     await expect(page).toHaveURL(/\/series\/3$/);
   });
 });
